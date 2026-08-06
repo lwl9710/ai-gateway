@@ -1,0 +1,12 @@
+# Rust
+/target
+src-tauri/target
+src-tauri/gen
+
+# Node
+node_modules
+ui/node_modules
+ui/dist
+
+# OS / editor
+.DS_Store

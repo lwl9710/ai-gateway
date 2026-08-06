@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Deep navy tile background, tinted toward the app accent blue -->
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d3058"/>
+      <stop offset="1" stop-color="#0a1224"/>
+    </linearGradient>
+    <!-- Soft blue ambient glow up top for depth -->
+    <radialGradient id="bgGlow" cx="0.5" cy="0.32" r="0.62">
+      <stop offset="0" stop-color="#4f74c4" stop-opacity="0.50"/>
+      <stop offset="1" stop-color="#4f74c4" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Gateway arch: light metallic cool gradient -->
+    <linearGradient id="arch" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0"    stop-color="#f5f8ff"/>
+      <stop offset="0.55" stop-color="#d8e2f6"/>
+      <stop offset="1"    stop-color="#9fb2d8"/>
+    </linearGradient>
+    <!-- Conversion flow: OpenAI green -> Anthropic orange -->
+    <linearGradient id="flow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0"    stop-color="#10a37f"/>
+      <stop offset="0.5"  stop-color="#3f9e84"/>
+      <stop offset="1"    stop-color="#d97757"/>
+    </linearGradient>
+    <!-- Energy glow behind the arrows -->
+    <radialGradient id="flowGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#9fe9cf" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#9fe9cf" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- tile -->
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#bg)"/>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#bgGlow)"/>
+
+  <!-- faint inner squircle hairline for a finished tile edge -->
+  <rect x="56" y="56" width="912" height="912" rx="206" ry="206"
+        fill="none" stroke="#5b8def" stroke-opacity="0.16" stroke-width="3"/>
+
+  <!-- glow behind conversion band -->
+  <ellipse cx="512" cy="500" rx="250" ry="135" fill="url(#flowGlow)"/>
+
+  <!-- gateway arch frame (a portal / "G"ateway), opening faces down -->
+  <path fill-rule="evenodd" fill="url(#arch)"
+        d="M 256 662
+           L 256 472
+           A 256 256 0 0 1 768 472
+           L 768 662
+           L 672 662
+           L 672 472
+           A 160 160 0 0 0 352 472
+           L 352 662 Z"/>
+
+  <!-- thin top sheen on the arch -->
+  <path fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="6" stroke-linecap="round"
+        d="M 286 470
+           A 226 226 0 0 1 738 470"/>
+
+  <!-- top arrow: ->  (OpenAI -> Anthropic) -->
+  <polygon fill="url(#flow)"
+           points="360,435 620,435 620,415 664,455 620,495 620,475 360,475"/>
+
+  <!-- bottom arrow: <-  (Anthropic -> OpenAI) -->
+  <polygon fill="url(#flow)"
+           points="664,525 404,525 404,505 360,545 404,585 404,565 664,565"/>
+</svg>
