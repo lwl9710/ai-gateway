@@ -12,6 +12,10 @@ export const useProvidersStore = defineStore('providers', () => {
     await api.setProviderKey(id, plaintext)
     await load()
   }
+  async function reactivate(id: string) {
+    await api.reactivateKeys(id)
+    await load()
+  }
   async function create(name: string, protocol: string, baseUrl: string) {
     await api.createProvider(name, protocol, baseUrl)
     await load()
@@ -35,7 +39,7 @@ export const useProvidersStore = defineStore('providers', () => {
     await api.deleteProvider(id)
     await load()
   }
-  return { list, load, setKey, create, update, setEnabled, remove }
+  return { list, load, setKey, reactivate, create, update, setEnabled, remove }
 })
 
 export const useGatewayKeysStore = defineStore('gatewayKeys', () => {
@@ -81,10 +85,46 @@ export const useRoutingStore = defineStore('routing', () => {
 
 export const useLogsStore = defineStore('logs', () => {
   const list = ref<LogEntry[]>([])
+  const total = ref(0)
+  const page = ref(1)
+  const pageSize = ref(50)
+  const protocol = ref<string | null>(null)
+  const success = ref<boolean | null>(null)
+  const search = ref('')
+
   async function load() {
-    list.value = await api.listLogs(200)
+    const res = await api.listLogs({
+      page: page.value,
+      page_size: pageSize.value,
+      protocol: protocol.value,
+      success: success.value,
+      search: search.value,
+    })
+    list.value = res.list
+    total.value = res.total
   }
-  return { list, load }
+  async function setPage(p: number) {
+    page.value = p
+    await load()
+  }
+  async function setFilter(f: { protocol?: string | null; success?: boolean | null; search?: string }) {
+    if (f.protocol !== undefined) protocol.value = f.protocol
+    if (f.success !== undefined) success.value = f.success
+    if (f.search !== undefined) search.value = f.search
+    page.value = 1
+    await load()
+  }
+  async function clearAll() {
+    await api.clearLogs()
+    page.value = 1
+    await load()
+  }
+  async function clearExpired() {
+    const n = await api.clearExpiredLogs()
+    await load()
+    return n
+  }
+  return { list, total, page, pageSize, protocol, success, search, load, setPage, setFilter, clearAll, clearExpired }
 })
 
 export const useUsageStore = defineStore('usage', () => {

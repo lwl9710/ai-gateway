@@ -58,6 +58,8 @@ impl ContentBlock {
 pub struct Message {
     pub role: Role,
     pub content: Vec<ContentBlock>,
+    /// OpenAI/DeepSeek 扩展：assistant 的 reasoning_content（思考过程），需原样回传上游。
+    pub reasoning: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -107,6 +109,8 @@ pub struct ChatResponse {
     pub content: Vec<ContentBlock>,
     pub finish_reason: StopReason,
     pub usage: Usage,
+    /// OpenAI/DeepSeek 扩展：assistant 的 reasoning_content，透传给客户端以便回传。
+    pub reasoning: Option<String>,
 }
 
 /// 流式事件（Phase 2B）。非流式响应可视为这些事件的聚合。
@@ -117,6 +121,8 @@ pub enum ChatEvent {
     Start { model: String },
     /// 文本增量
     TextDelta(String),
+    /// 思考过程增量（DeepSeek reasoning_content / Anthropic thinking）
+    ReasoningDelta(String),
     /// 开始一个工具调用（首次出现该 tool_index 时）
     ToolUseStart { tool_index: usize, id: String, name: String },
     /// 工具调用入参增量（JSON 片段，需累积）

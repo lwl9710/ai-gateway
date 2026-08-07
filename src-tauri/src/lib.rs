@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 use gateway_infra::{
     crypto::Crypto, db,
-    models::{BreakdownRow, ConfigSnapshot, GatewayKeyDto, LogRow, ProviderDto, RouteRuleDto, RouteTargetInput, SettingsRow, UsageDailyPoint, UsageTotals},
+    models::{BreakdownRow, ConfigSnapshot, GatewayKeyDto, ListLogsQuery, LogPage, ProviderDto, RouteRuleDto, RouteTargetInput, SettingsRow, UsageDailyPoint, UsageTotals},
     run_gateway, server::AppState, store,
 };
 
@@ -61,12 +61,40 @@ async fn set_provider_key(state: tauri::State<'_, Arc<AppState>>, provider_id: S
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn reactivate_provider_keys(state: tauri::State<'_, Arc<AppState>>, provider_id: String) -> CmdResult<()> {
+    store::reactivate_provider_keys(&state.db, &provider_id).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
 async fn list_routes(state: tauri::State<'_, Arc<AppState>>) -> CmdResult<Vec<RouteRuleDto>> {
     store::list_routes(&state.db).await.map_err(|e| e.to_string())
 }
 #[tauri::command]
-async fn list_logs(state: tauri::State<'_, Arc<AppState>>, limit: Option<i64>) -> CmdResult<Vec<LogRow>> {
-    store::list_logs(&state.db, limit.unwrap_or(200)).await.map_err(|e| e.to_string())
+async fn list_logs(
+    state: tauri::State<'_, Arc<AppState>>,
+    page: Option<i64>,
+    page_size: Option<i64>,
+    protocol: Option<String>,
+    success: Option<bool>,
+    search: Option<String>,
+) -> CmdResult<LogPage> {
+    let q = ListLogsQuery {
+        page: page.unwrap_or(1),
+        page_size: page_size.unwrap_or(50),
+        protocol: protocol.filter(|s| !s.is_empty()),
+        success,
+        search: search
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string()),
+    };
+    store::list_logs_paged(&state.db, &q).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn clear_logs(state: tauri::State<'_, Arc<AppState>>) -> CmdResult<()> {
+    store::clear_logs(&state.db).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn clear_expired_logs(state: tauri::State<'_, Arc<AppState>>) -> CmdResult<i64> {
+    store::clear_expired_logs(&state.db).await.map(|n| n as i64).map_err(|e| e.to_string())
 }
 #[tauri::command]
 async fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> CmdResult<SettingsRow> {
@@ -168,7 +196,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_providers, usage_totals, usage_daily, usage_by_model, usage_by_provider,
             list_gateway_keys, create_gateway_key, set_gateway_key_enabled, delete_gateway_key,
-            set_provider_key, list_routes, list_logs, get_settings, update_settings,
+            set_provider_key, reactivate_provider_keys, list_routes, list_logs, clear_logs, clear_expired_logs, get_settings, update_settings,
             export_config, import_config,
             create_provider, update_provider, set_provider_enabled, delete_provider,
             create_route, update_route, delete_route
@@ -185,6 +213,18 @@ pub fn run() {
             let db_pool = tauri::async_runtime::block_on(async {
                 db::init_db(&db_path, &crypto).await
             })?;
+
+            // 启动时后台按保留天数清理过期请求日志（不阻塞启动；失败仅告警）
+            {
+                let pool = db_pool.clone();
+                tauri::async_runtime::spawn(async move {
+                    match store::clear_expired_logs(&pool).await {
+                        Ok(n) if n > 0 => tracing::info!(removed = n, "启动清理过期请求日志"),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(error = %e, "启动清理过期请求日志失败"),
+                    }
+                });
+            }
 
             // 读 settings 取监听地址
             let addr = tauri::async_runtime::block_on(async {

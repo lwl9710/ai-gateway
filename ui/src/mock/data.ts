@@ -271,6 +271,7 @@ function genLogs(n: number): LogEntry[] {
       completionTokens: compT,
       costUsd: cost,
       stream: rand() > 0.3,
+      error: result === 'success' ? undefined : (result === 'rate_limited' ? 'HTTP 429 上游限流，已冷却并尝试下一候选' : `HTTP ${status} 上游错误`),
     })
   }
   return logs.sort((a, b) => b.time - a.time)

@@ -80,6 +80,7 @@ export interface LogEntry {
   completionTokens: number
   costUsd: number
   stream: boolean
+  error?: string
 }
 
 export interface ModelPricing {

@@ -89,6 +89,7 @@ pub struct UsageRecord {
     pub status: i64,
     pub success: bool,
     pub stream: bool,
+    pub error: Option<String>,
 }
 
 /// 今日用量汇总（给前端 Dashboard）。
@@ -148,6 +149,26 @@ pub struct LogRow {
     pub status: i64,
     pub success: bool,
     pub stream: bool,
+    pub error: Option<String>,
+}
+
+/// 请求日志查询参数（分页 + 筛选）。
+#[derive(Debug, Clone)]
+pub struct ListLogsQuery {
+    pub page: i64,
+    pub page_size: i64,
+    pub protocol: Option<String>,
+    pub success: Option<bool>,
+    pub search: Option<String>,
+}
+
+/// 分页结果（给前端）。
+#[derive(Debug, Clone, Serialize)]
+pub struct LogPage {
+    pub list: Vec<LogRow>,
+    pub total: i64,
+    pub page: i64,
+    pub page_size: i64,
 }
 
 /// 分类用量（按 model / provider）。

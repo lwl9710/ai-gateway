@@ -8,17 +8,23 @@ use crate::{crypto::Crypto, models::*};
 
 /// 前端用：返回所有 provider（含各状态密钥数 + 最早冷却恢复时间）。
 pub async fn list_providers(db: &SqlitePool) -> Result<Vec<ProviderDto>> {
+    let now = epoch_secs();
     let dtos = sqlx::query_as::<_, ProviderDto>(
         "SELECT p.id, p.name, p.protocol, p.base_url, p.enabled,
-                SUM(CASE WHEN k.status='active'   THEN 1 ELSE 0 END) AS active_keys,
-                SUM(CASE WHEN k.status='cooldown' THEN 1 ELSE 0 END) AS cooldown_keys,
+                SUM(CASE WHEN k.status='active'
+                       OR (k.status='cooldown' AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?))
+                      THEN 1 ELSE 0 END) AS active_keys,
+                SUM(CASE WHEN k.status='cooldown' AND k.cooldown_until > ? THEN 1 ELSE 0 END) AS cooldown_keys,
                 SUM(CASE WHEN k.status='disabled' THEN 1 ELSE 0 END) AS disabled_keys,
-                MIN(CASE WHEN k.status='cooldown' THEN k.cooldown_until END) AS cooldown_until
+                MIN(CASE WHEN k.status='cooldown' AND k.cooldown_until > ? THEN k.cooldown_until END) AS cooldown_until
          FROM providers p
          LEFT JOIN provider_keys k ON k.provider_id = p.id
          GROUP BY p.id
          ORDER BY p.weight DESC, p.name",
     )
+    .bind(now)
+    .bind(now)
+    .bind(now)
     .fetch_all(db)
     .await?;
     Ok(dtos)
@@ -156,6 +162,20 @@ pub async fn pick_key_for_provider(db: &SqlitePool, provider_id: &str) -> Result
     .bind(now)
     .fetch_optional(db)
     .await?;
+
+    // 自动恢复：选中已过冷却期的 cooldown 密钥时回写为 active，
+    // 否则 status 会永远停在 cooldown，UI 持续显示"冷却中"（即便功能上早已可用）。
+    if let Some(k) = &row {
+        if k.status == "cooldown" {
+            let _ = sqlx::query(
+                "UPDATE provider_keys SET status = 'active', cooldown_until = NULL WHERE id = ?",
+            )
+            .bind(&k.id)
+            .execute(db)
+            .await;
+        }
+    }
+
     Ok(row)
 }
 
@@ -175,6 +195,17 @@ pub async fn mark_key_disabled(db: &SqlitePool, key_id: &str) -> Result<()> {
         .bind(key_id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// 手动重置：把指定 provider 的冷却密钥恢复为 active（不必等冷却到期）。
+pub async fn reactivate_provider_keys(db: &SqlitePool, provider_id: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE provider_keys SET status = 'active', cooldown_until = NULL WHERE provider_id = ? AND status = 'cooldown'",
+    )
+    .bind(provider_id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -212,8 +243,8 @@ pub async fn record_usage(db: &SqlitePool, rec: &UsageRecord) -> Result<()> {
     sqlx::query(
         "INSERT INTO usage_records
          (id,ts,gateway_key_id,provider_id,provider_name,provider_protocol,model,protocol,
-          prompt_tokens,completion_tokens,cost_usd,latency_ms,status,success,stream)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          prompt_tokens,completion_tokens,cost_usd,latency_ms,status,success,stream,error)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(format!("u-{}", epoch_nanos()))
     .bind(epoch_secs())
@@ -230,6 +261,7 @@ pub async fn record_usage(db: &SqlitePool, rec: &UsageRecord) -> Result<()> {
     .bind(rec.status)
     .bind(rec.success as i64)
     .bind(rec.stream as i64)
+    .bind(&rec.error)
     .execute(db)
     .await?;
     Ok(())
@@ -413,15 +445,65 @@ pub async fn list_routes(db: &SqlitePool) -> Result<Vec<RouteRuleDto>> {
     Ok(out)
 }
 
-pub async fn list_logs(db: &SqlitePool, limit: i64) -> Result<Vec<LogRow>> {
-    Ok(sqlx::query_as::<_, LogRow>(
+/// 给日志分页查询追加筛选条件（protocol / success / search）。
+fn push_log_filters(qb: &mut sqlx::QueryBuilder<'_, sqlx::Sqlite>, q: &ListLogsQuery) {
+    if let Some(p) = &q.protocol {
+        qb.push(" AND protocol = ").push_bind(p.clone());
+    }
+    if let Some(s) = q.success {
+        qb.push(" AND success = ").push_bind(s as i64);
+    }
+    if let Some(s) = &q.search {
+        let like = format!("%{s}%");
+        qb.push(" AND (model LIKE ")
+            .push_bind(like.clone())
+            .push(" OR provider_name LIKE ")
+            .push_bind(like)
+            .push(")");
+    }
+}
+
+/// 分页查询请求日志（含筛选与总数）。
+pub async fn list_logs_paged(db: &SqlitePool, q: &ListLogsQuery) -> Result<LogPage> {
+    let page = q.page.max(1);
+    let page_size = q.page_size.clamp(1, 500);
+    let offset = (page - 1) * page_size;
+
+    let mut cqb =
+        sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM usage_records WHERE 1=1");
+    push_log_filters(&mut cqb, q);
+    let (total,): (i64,) = cqb.build_query_as::<(i64,)>().fetch_one(db).await?;
+
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id, ts, gateway_key_id, provider_name, provider_protocol, model, protocol,
-                prompt_tokens, completion_tokens, cost_usd, latency_ms, status, success, stream
-         FROM usage_records ORDER BY ts DESC LIMIT ?",
-    )
-    .bind(limit)
-    .fetch_all(db)
-    .await?)
+                prompt_tokens, completion_tokens, cost_usd, latency_ms, status, success, stream, error
+         FROM usage_records WHERE 1=1",
+    );
+    push_log_filters(&mut qb, q);
+    qb.push(" ORDER BY ts DESC LIMIT ")
+        .push_bind(page_size)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let list: Vec<LogRow> = qb.build_query_as::<LogRow>().fetch_all(db).await?;
+
+    Ok(LogPage { list, total, page, page_size })
+}
+
+/// 清空全部请求日志。
+pub async fn clear_logs(db: &SqlitePool) -> Result<()> {
+    sqlx::query("DELETE FROM usage_records").execute(db).await?;
+    Ok(())
+}
+
+/// 按设置里的保留天数清理过期日志，返回删除行数。
+pub async fn clear_expired_logs(db: &SqlitePool) -> Result<u64> {
+    let s = get_settings(db).await?;
+    let cutoff = epoch_secs() - s.log_retention_days * 86400;
+    let r = sqlx::query("DELETE FROM usage_records WHERE ts < ?")
+        .bind(cutoff)
+        .execute(db)
+        .await?;
+    Ok(r.rows_affected())
 }
 
 pub async fn usage_by_model(db: &SqlitePool) -> Result<Vec<BreakdownRow>> {
@@ -715,5 +797,60 @@ mod tests {
         let keys = list_gateway_keys(&pool).await.unwrap();
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].cost_usd, 0.0);
+    }
+
+    #[tokio::test]
+    async fn pick_key_recovers_expired_cooldown() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE provider_keys (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, label TEXT NOT NULL,
+             secret_cipher BLOB NOT NULL, secret_nonce BLOB NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+             usage_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, cooldown_until INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let now = epoch_secs();
+        // 已过期 60s 的 cooldown 密钥：应被 pick 选中（视为可用）
+        sqlx::query(
+            "INSERT INTO provider_keys (id,provider_id,label,secret_cipher,secret_nonce,status,usage_count,created_at,cooldown_until)
+             VALUES ('pk-1','p-1','k',x'00',x'00','cooldown',0,0,?)",
+        )
+        .bind(now - 60)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let picked = pick_key_for_provider(&pool, "p-1")
+            .await
+            .unwrap()
+            .expect("过期的 cooldown 密钥应被选中（视为可用）");
+        assert_eq!(picked.status, "cooldown", "返回的是回写前的快照");
+
+        // 关键：pick 后必须回写为 active，否则 UI 会永久显示"冷却中"
+        let row: (String,) = sqlx::query_as("SELECT status FROM provider_keys WHERE id='pk-1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(row.0, "active", "pick 后必须回写为 active");
+
+        // 未过期的 cooldown 不应被选中
+        sqlx::query(
+            "INSERT INTO provider_keys (id,provider_id,label,secret_cipher,secret_nonce,status,usage_count,created_at,cooldown_until)
+             VALUES ('pk-2','p-2','k',x'00',x'00','cooldown',0,0,?)",
+        )
+        .bind(now + 60)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            pick_key_for_provider(&pool, "p-2").await.unwrap().is_none(),
+            "未过期的 cooldown 不应被选中"
+        );
     }
 }

@@ -101,6 +101,10 @@ async fn schema(db: &SqlitePool) -> Result<()> {
     let _ = sqlx::query("ALTER TABLE usage_records ADD COLUMN provider_protocol TEXT")
         .execute(db)
         .await;
+    // usage_records.error（失败原因；列已存在则忽略错误）
+    let _ = sqlx::query("ALTER TABLE usage_records ADD COLUMN error TEXT")
+        .execute(db)
+        .await;
 
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS model_pricing (
@@ -129,7 +133,8 @@ async fn schema(db: &SqlitePool) -> Result<()> {
             latency_ms INTEGER NOT NULL DEFAULT 0,
             status INTEGER NOT NULL DEFAULT 0,
             success INTEGER NOT NULL DEFAULT 0,
-            stream INTEGER NOT NULL DEFAULT 0
+            stream INTEGER NOT NULL DEFAULT 0,
+            error TEXT
         )",
     )
     .execute(db)

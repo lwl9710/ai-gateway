@@ -59,6 +59,13 @@ export interface LogEntry {
   status: number
   success: boolean
   stream: boolean
+  error: string | null
+}
+export interface LogPage {
+  list: LogEntry[]
+  total: number
+  page: number
+  page_size: number
 }
 export interface UsageTotals {
   requests: number
@@ -102,6 +109,9 @@ export async function listProviders(): Promise<Provider[]> {
 export async function setProviderKey(providerId: string, plaintext: string): Promise<void> {
   if (isTauri) return call('set_provider_key', { providerId, plaintext })
 }
+export async function reactivateKeys(providerId: string): Promise<void> {
+  if (isTauri) return call('reactivate_provider_keys', { providerId })
+}
 export async function listGatewayKeys(): Promise<GatewayKey[]> {
   if (isTauri) return call<GatewayKey[]>('list_gateway_keys')
   return mock.gatewayKeys.map((k) => ({
@@ -128,15 +138,50 @@ export async function listRoutes(): Promise<RouteRule[]> {
     })),
   }))
 }
-export async function listLogs(limit = 200): Promise<LogEntry[]> {
-  if (isTauri) return call<LogEntry[]>('list_logs', { limit })
-  return mock.logs.map((l) => ({
+export async function listLogs(params: {
+  page?: number
+  page_size?: number
+  protocol?: string | null
+  success?: boolean | null
+  search?: string
+}): Promise<LogPage> {
+  const page = params.page ?? 1
+  const page_size = params.page_size ?? 50
+  if (isTauri) {
+    return call<LogPage>('list_logs', {
+      page,
+      page_size,
+      protocol: params.protocol ?? null,
+      success: params.success ?? null,
+      search: params.search ?? '',
+    })
+  }
+  // mock：自行筛选 + 分页
+  let rows = mock.logs.map((l) => ({
     id: l.id, ts: Math.floor(l.time / 1000), gateway_key_id: null, provider_name: l.providerName,
     provider_protocol: l.providerName.includes('Anthropic') ? 'anthropic' : 'openai',
     model: l.model,
     protocol: l.clientProtocol, prompt_tokens: l.promptTokens, completion_tokens: l.completionTokens,
     cost_usd: l.costUsd, latency_ms: l.latencyMs, status: l.status, success: l.result === 'success', stream: l.stream,
+    error: l.error ?? null,
   }))
+  if (params.protocol) rows = rows.filter((r) => r.protocol === params.protocol)
+  if (params.success === true) rows = rows.filter((r) => r.success)
+  if (params.success === false) rows = rows.filter((r) => !r.success)
+  if (params.search) {
+    const q = params.search.toLowerCase()
+    rows = rows.filter((r) => (r.model || '').toLowerCase().includes(q) || (r.provider_name || '').toLowerCase().includes(q))
+  }
+  const total = rows.length
+  const list = rows.slice((page - 1) * page_size, page * page_size)
+  return { list, total, page, page_size }
+}
+export async function clearLogs(): Promise<void> {
+  if (isTauri) return call('clear_logs')
+}
+export async function clearExpiredLogs(): Promise<number> {
+  if (isTauri) return call<number>('clear_expired_logs')
+  return 0
 }
 export async function usageTotals(): Promise<UsageTotals> {
   if (isTauri) return call<UsageTotals>('usage_totals')

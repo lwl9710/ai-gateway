@@ -6,10 +6,10 @@
 //! 难点：两种协议事件模型不同；工具调用增量分片；Anthropic 编码器有状态
 //! （每个 content_block 需先 content_block_start 再 delta，块索引需映射）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bytes::Bytes;
-use gateway_core::{ChatEvent, Protocol, StopReason};
+use gateway_core::{ChatEvent, ChatResponse, ContentBlock, Protocol, StopReason, Usage};
 use serde_json::{json, Value};
 
 // ============ SSE 解析 ============
@@ -119,6 +119,11 @@ impl StreamDecoder for OpenAiDecoder {
         }
         if let Some(choice) = v.get("choices").and_then(|c| c.get(0)) {
             if let Some(delta) = choice.get("delta") {
+                if let Some(rc) = delta.get("reasoning_content").and_then(|c| c.as_str()) {
+                    if !rc.is_empty() {
+                        out.push(ChatEvent::ReasoningDelta(rc.to_string()));
+                    }
+                }
                 if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
                     if !content.is_empty() {
                         out.push(ChatEvent::TextDelta(content.to_string()));
@@ -273,6 +278,12 @@ impl StreamEncoder for OpenAiEncoder {
                     "choices":[{"index":0,"delta":{"content":s},"finish_reason":null}]
                 })));
             }
+            ChatEvent::ReasoningDelta(s) => {
+                out.push(self.data(json!({
+                    "id": self.id, "object":"chat.completion.chunk", "model": self.model,
+                    "choices":[{"index":0,"delta":{"reasoning_content":s},"finish_reason":null}]
+                })));
+            }
             ChatEvent::ToolUseStart { tool_index, id, name } => {
                 out.push(self.data(json!({
                     "id": self.id, "object":"chat.completion.chunk", "model": self.model,
@@ -317,6 +328,7 @@ pub struct AnthropicEncoder {
     model: String,
     msg_id: String,
     next_block: usize,
+    think_index: Option<usize>,
     text_index: Option<usize>,
     tool_block: HashMap<usize, usize>, // tool_index -> content_block index
     pending_stop: Option<StopReason>,  // Finish 暂存，与 Usage 合并成一条 message_delta
@@ -328,6 +340,7 @@ impl AnthropicEncoder {
             model: String::new(),
             msg_id: format!("msg_{}", now_hex()),
             next_block: 0,
+            think_index: None,
             text_index: None,
             tool_block: HashMap::new(),
             pending_stop: None,
@@ -339,6 +352,9 @@ impl AnthropicEncoder {
     }
 
     fn close_all(&mut self, out: &mut Vec<Bytes>) {
+        if let Some(idx) = self.think_index.take() {
+            out.push(self.raw("content_block_stop", json!({"type":"content_block_stop","index":idx})));
+        }
         if let Some(idx) = self.text_index.take() {
             out.push(self.raw("content_block_stop", json!({"type":"content_block_stop","index":idx})));
         }
@@ -364,6 +380,10 @@ impl StreamEncoder for AnthropicEncoder {
                 })));
             }
             ChatEvent::TextDelta(s) => {
+                // 正文开始前关闭未关的 thinking 块
+                if let Some(idx) = self.think_index.take() {
+                    out.push(self.raw("content_block_stop", json!({"type":"content_block_stop","index":idx})));
+                }
                 if self.text_index.is_none() {
                     let idx = self.next_block;
                     self.next_block += 1;
@@ -377,6 +397,22 @@ impl StreamEncoder for AnthropicEncoder {
                 out.push(self.raw(
                     "content_block_delta",
                     json!({"type":"content_block_delta","index":idx,"delta":{"type":"text_delta","text":s}}),
+                ));
+            }
+            ChatEvent::ReasoningDelta(s) => {
+                if self.think_index.is_none() {
+                    let idx = self.next_block;
+                    self.next_block += 1;
+                    self.think_index = Some(idx);
+                    out.push(self.raw(
+                        "content_block_start",
+                        json!({"type":"content_block_start","index":idx,"content_block":{"type":"thinking","thinking":""}}),
+                    ));
+                }
+                let idx = self.think_index.unwrap();
+                out.push(self.raw(
+                    "content_block_delta",
+                    json!({"type":"content_block_delta","index":idx,"delta":{"type":"thinking_delta","thinking":s}}),
                 ));
             }
             ChatEvent::ToolUseStart { tool_index, id, name } => {
@@ -437,6 +473,85 @@ impl StreamEncoder for AnthropicEncoder {
     }
 }
 
+// ============ 事件流聚合（SSE → 非流式响应）============
+
+#[derive(Default)]
+struct ToolAcc {
+    id: String,
+    name: String,
+    args: String,
+}
+
+/// 把流式事件（ChatEvent）聚合成非流式 `ChatResponse`。
+/// 用于上游对流式标记不敏感、对非流式请求也返回 SSE 时，将其还原为完整响应。
+#[derive(Default)]
+pub struct StreamCollector {
+    model: String,
+    text: String,
+    reasoning: String,
+    tools: BTreeMap<usize, ToolAcc>,
+    usage_prompt: u64,
+    usage_completion: u64,
+    finish: Option<StopReason>,
+}
+
+impl StreamCollector {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, ev: ChatEvent) {
+        match ev {
+            ChatEvent::Start { model } => self.model = model,
+            ChatEvent::TextDelta(s) => self.text.push_str(&s),
+            ChatEvent::ReasoningDelta(s) => self.reasoning.push_str(&s),
+            ChatEvent::ToolUseStart { tool_index, id, name } => {
+                let t = self.tools.entry(tool_index).or_default();
+                t.id = id;
+                t.name = name;
+            }
+            ChatEvent::ToolUseDelta { tool_index, fragment } => {
+                self.tools
+                    .entry(tool_index)
+                    .or_default()
+                    .args
+                    .push_str(&fragment);
+            }
+            ChatEvent::ToolUseEnd { .. } => {}
+            ChatEvent::Usage { prompt, completion } => {
+                self.usage_prompt = prompt;
+                self.usage_completion = completion;
+            }
+            ChatEvent::Finish { reason } => self.finish = Some(reason),
+        }
+    }
+
+    pub fn finish(self) -> ChatResponse {
+        let mut content = Vec::new();
+        if !self.text.is_empty() {
+            content.push(ContentBlock::Text(self.text));
+        }
+        for (_, t) in self.tools {
+            let input: Value = serde_json::from_str(&t.args).unwrap_or(Value::Null);
+            content.push(ContentBlock::ToolUse {
+                id: t.id,
+                name: t.name,
+                input,
+            });
+        }
+        ChatResponse {
+            model: self.model,
+            content,
+            finish_reason: self.finish.unwrap_or(StopReason::Stop),
+            usage: Usage {
+                prompt_tokens: self.usage_prompt,
+                completion_tokens: self.usage_completion,
+            },
+            reasoning: if self.reasoning.is_empty() { None } else { Some(self.reasoning) },
+        }
+    }
+}
+
 // ============ 映射工具 ============
 
 fn stop_from_openai(s: &str) -> StopReason {
@@ -478,4 +593,37 @@ fn now_hex() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     format!("{n:x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collector_aggregates_text_and_tools() {
+        let mut c = StreamCollector::new();
+        c.push(ChatEvent::Start { model: "m".into() });
+        c.push(ChatEvent::TextDelta("Hello ".into()));
+        c.push(ChatEvent::TextDelta("world".into()));
+        c.push(ChatEvent::ToolUseStart { tool_index: 0, id: "t1".into(), name: "get".into() });
+        c.push(ChatEvent::ToolUseDelta { tool_index: 0, fragment: "{\"q\":".into() });
+        c.push(ChatEvent::ToolUseDelta { tool_index: 0, fragment: "1}".into() });
+        c.push(ChatEvent::Usage { prompt: 10, completion: 5 });
+        c.push(ChatEvent::Finish { reason: StopReason::ToolUse });
+        let r = c.finish();
+        assert_eq!(r.model, "m");
+        assert_eq!(r.content.len(), 2);
+        assert_eq!(r.content[0].text(), Some("Hello world"));
+        match &r.content[1] {
+            ContentBlock::ToolUse { id, name, input } => {
+                assert_eq!(id, "t1");
+                assert_eq!(name, "get");
+                assert_eq!(input["q"].as_u64(), Some(1));
+            }
+            other => panic!("expected tool_use, got {:?}", other),
+        }
+        assert_eq!(r.usage.prompt_tokens, 10);
+        assert_eq!(r.usage.completion_tokens, 5);
+        assert_eq!(r.finish_reason, StopReason::ToolUse);
+    }
 }

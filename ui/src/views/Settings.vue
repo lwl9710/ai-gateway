@@ -20,6 +20,12 @@ async function save() {
   message.success('设置已保存（端口变更需重启网关生效）')
 }
 
+async function toggleLogBody(v: boolean) {
+  form.value.log_body = v
+  await store.update(form.value)
+  message.success(v ? '已开启请求正文记录' : '已关闭请求正文记录')
+}
+
 async function doExport() {
   const cfg = await exportConfig()
   const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' })
@@ -69,11 +75,12 @@ function onImportFile(ev: Event) {
     <NCard title="日志" :bordered="false" style="margin-top:16px">
       <NForm label-placement="left" label-width="120" :show-feedback="false">
         <NFormItem label="记录请求正文">
-          <NSwitch v-model:value="form.log_body" />
-          <span class="hint">关闭时仅记元信息</span>
+          <NSwitch :value="form.log_body" @update:value="toggleLogBody" />
+          <span class="hint">即时生效：请求失败时把原始请求体写入日志，便于排查</span>
         </NFormItem>
         <NFormItem label="保留天数" style="margin-top:14px">
           <NInputNumber v-model:value="form.log_retention_days" :min="1" :max="365"><template #suffix>天</template></NInputNumber>
+          <span class="hint">启动时自动清理超过该天数的请求日志</span>
         </NFormItem>
       </NForm>
       <NSpace style="margin-top:18px">

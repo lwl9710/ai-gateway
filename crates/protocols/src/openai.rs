@@ -81,6 +81,7 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
                     content,
                     is_error: false,
                 }],
+                reasoning: None,
             });
             continue;
         }
@@ -94,7 +95,12 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
                 });
             }
         } else {
-            messages.push(Message { role, content });
+            let reasoning = if role == Role::Assistant {
+                m.get("reasoning_content").and_then(|r| r.as_str()).map(String::from)
+            } else {
+                None
+            };
+            messages.push(Message { role, content, reasoning });
         }
     }
 
@@ -143,15 +149,17 @@ pub fn build_request(ir: &ChatRequest) -> Value {
         match m.role {
             Role::System => {}
             Role::User => {
-                let text = concat_text(&m.content);
-                if !text.is_empty() {
-                    messages.push(json!({"role":"user","content":text}));
-                }
                 // Anthropic user 消息里的 tool_result → OpenAI role:tool
+                // 注意：tool 消息须紧跟前一条 assistant.tool_calls（OpenAI 规范），
+                // 所以先发 tool_result，再发 user 文本，避免 text 夹在中间导致上游 400。
                 for b in &m.content {
                     if let ContentBlock::ToolResult { tool_use_id, content, .. } = b {
                         messages.push(json!({"role":"tool","tool_call_id":tool_use_id,"content":content}));
                     }
+                }
+                let text = concat_text(&m.content);
+                if !text.is_empty() {
+                    messages.push(json!({"role":"user","content":text}));
                 }
             }
             Role::Assistant => {
@@ -174,6 +182,11 @@ pub fn build_request(ir: &ChatRequest) -> Value {
                 }
                 if !tool_calls.is_empty() {
                     msg.insert("tool_calls".into(), Value::Array(tool_calls));
+                }
+                if let Some(r) = &m.reasoning {
+                    if !r.is_empty() {
+                        msg.insert("reasoning_content".into(), Value::String(r.clone()));
+                    }
                 }
                 messages.push(Value::Object(msg));
             }
@@ -251,7 +264,11 @@ pub fn parse_response(v: &Value) -> Result<ChatResponse> {
         prompt_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         completion_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
     };
-    Ok(ChatResponse { model, content, finish_reason: finish, usage })
+    let reasoning = choice
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m["reasoning_content"].as_str())
+        .map(String::from);
+    Ok(ChatResponse { model, content, finish_reason: finish, usage, reasoning })
 }
 
 fn now_hex() -> String {
@@ -288,6 +305,11 @@ pub fn build_response(ir: &ChatResponse) -> Value {
     if !tool_calls.is_empty() {
         message.insert("tool_calls".into(), Value::Array(tool_calls));
     }
+    if let Some(r) = &ir.reasoning {
+        if !r.is_empty() {
+            message.insert("reasoning_content".into(), Value::String(r.clone()));
+        }
+    }
 
     let finish = match ir.finish_reason {
         StopReason::Stop => "stop",
@@ -308,4 +330,71 @@ pub fn build_response(ir: &ChatResponse) -> Value {
             "total_tokens": ir.usage.prompt_tokens + ir.usage.completion_tokens,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Anthropic 把 tool_result 放在 user 消息（还可能混文本）；转 OpenAI 时
+    /// tool 消息必须紧跟前一条 assistant.tool_calls，不能被 user 文本夹断。
+    #[test]
+    fn user_tool_result_emits_tool_before_text() {
+        let ir = ChatRequest {
+            model: "m".into(),
+            system: None,
+            messages: vec![
+                Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::ToolUse {
+                        id: "call_1".into(),
+                        name: "f".into(),
+                        input: json!({}),
+                    }],
+                    reasoning: None,
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::ToolResult {
+                            tool_use_id: "call_1".into(),
+                            content: "result".into(),
+                            is_error: false,
+                        },
+                        ContentBlock::Text("then ask".into()),
+                    ],
+                    reasoning: None,
+                },
+            ],
+            tools: vec![],
+            params: Params::default(),
+            stream: false,
+        };
+        let v = build_request(&ir);
+        let msgs = v["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["assistant", "tool", "user"], "tool 须紧跟 assistant.tool_calls");
+        assert_eq!(msgs[0]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(msgs[1]["role"], "tool");
+        assert_eq!(msgs[1]["tool_call_id"], "call_1");
+        assert_eq!(msgs[2]["role"], "user");
+        assert_eq!(msgs[2]["content"], "then ask");
+    }
+
+    /// reasoning_content 在 OpenAI 入口解析后，须能在出口 build 时原样回传（DeepSeek 思考模式要求）。
+    #[test]
+    fn reasoning_content_roundtrip() {
+        let req = json!({
+            "model": "m",
+            "messages": [
+                {"role":"user","content":"hi"},
+                {"role":"assistant","content":"ok","reasoning_content":"thoughts"},
+            ]
+        });
+        let ir = parse_request(&req).unwrap();
+        assert_eq!(ir.messages[1].reasoning.as_deref(), Some("thoughts"));
+        let out = build_request(&ir);
+        let msgs = out["messages"].as_array().unwrap();
+        assert_eq!(msgs[1]["reasoning_content"], "thoughts");
+    }
 }

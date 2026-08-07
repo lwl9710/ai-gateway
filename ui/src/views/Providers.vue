@@ -71,6 +71,10 @@ async function remove(p: Provider) {
   await store.remove(p.id)
   message.success('已删除')
 }
+async function reactivate(p: Provider) {
+  await store.reactivate(p.id)
+  message.success(`${p.name} 冷却密钥已重置为可用`)
+}
 </script>
 
 <template>
@@ -105,6 +109,7 @@ async function remove(p: Provider) {
             <NTag v-if="p.cooldown_keys" size="small" round :bordered="false" type="warning">
               冷却 {{ p.cooldown_keys }}<span v-if="cooldownSecs(p) > 0"> · {{ cooldownSecs(p) }}s</span>
             </NTag>
+            <NButton v-if="p.cooldown_keys" size="tiny" quaternary @click="reactivate(p)">重置</NButton>
             <NTag v-if="p.disabled_keys" size="small" round :bordered="false" type="default">禁用 {{ p.disabled_keys }}</NTag>
           </div>
           <template #action>

@@ -31,8 +31,20 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
             _ => Role::User,
         };
         let content = parse_content_blocks(m);
-        if !content.is_empty() {
-            messages.push(Message { role, content });
+        // Anthropic 的 thinking 块 → reasoning（回传给 DeepSeek 思考模式时作为 reasoning_content）
+        let reasoning = m.get("content").and_then(|c| c.as_array()).and_then(|arr| {
+            let mut s = String::new();
+            for b in arr {
+                if b.get("type").and_then(|t| t.as_str()) == Some("thinking") {
+                    if let Some(t) = b["thinking"].as_str() {
+                        s.push_str(t);
+                    }
+                }
+            }
+            if s.is_empty() { None } else { Some(s) }
+        });
+        if !content.is_empty() || reasoning.is_some() {
+            messages.push(Message { role, content, reasoning });
         }
     }
 
@@ -201,22 +213,26 @@ pub fn parse_response(v: &Value) -> Result<ChatResponse> {
         prompt_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
         completion_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
     };
-    Ok(ChatResponse { model, content, finish_reason: finish, usage })
+    Ok(ChatResponse { model, content, finish_reason: finish, usage, reasoning: None })
 }
 
 /// IR → Anthropic message 响应。
 pub fn build_response(ir: &ChatResponse) -> Value {
-    let content: Vec<Value> = ir
-        .content
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text(t) if !t.is_empty() => Some(json!({"type":"text","text":t})),
+    let mut content: Vec<Value> = Vec::new();
+    if let Some(r) = &ir.reasoning {
+        if !r.is_empty() {
+            content.push(json!({"type":"thinking","thinking":r}));
+        }
+    }
+    for b in &ir.content {
+        match b {
+            ContentBlock::Text(t) if !t.is_empty() => content.push(json!({"type":"text","text":t})),
             ContentBlock::ToolUse { id, name, input } => {
-                Some(json!({"type":"tool_use","id":id,"name":name,"input":input}))
+                content.push(json!({"type":"tool_use","id":id,"name":name,"input":input}));
             }
-            _ => None,
-        })
-        .collect();
+            _ => {}
+        }
+    }
 
     let stop_reason = match ir.finish_reason {
         StopReason::Stop => "end_turn",
