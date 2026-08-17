@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { formatNumber, formatPct } from '../utils/format'
+import { brandColor } from '../utils/brand'
 
 const props = withDefaults(
   defineProps<{
@@ -9,10 +10,9 @@ const props = withDefaults(
     thickness?: number
     centerLabel?: string
   }>(),
-  { size: 168, thickness: 22 },
+  { size: 168, thickness: 26 },
 )
 
-const palette = ['#5b8def', '#36cfc9', '#9254de', '#ff7a45', '#ffc53d', '#73d13d', '#ff4d4f']
 const total = computed(() => props.data.reduce((s, d) => s + d.value, 0) || 1)
 
 function polar(cx: number, cy: number, r: number, deg: number) {
@@ -32,7 +32,7 @@ const r = computed(() => (props.size - props.thickness) / 2)
 
 const segs = computed(() => {
   let acc = 0
-  return props.data.map((d, i) => {
+  return props.data.map((d) => {
     const frac = d.value / total.value
     const a0 = acc * 360
     const a1 = (acc + frac) * 360
@@ -41,7 +41,8 @@ const segs = computed(() => {
       label: d.label,
       value: d.value,
       frac,
-      color: d.color || palette[i % palette.length],
+      // 默认色跟名称走（持久注册表），与扇区顺序无关
+      color: d.color || brandColor(d.label),
       path: arc(cx.value, cy.value, r.value, a0, a1),
     }
   })
@@ -67,7 +68,7 @@ const segs = computed(() => {
         fill="none"
         :stroke="s.color"
         :stroke-width="thickness"
-        stroke-linecap="butt"
+        :stroke-linecap="data.length <= 2 ? 'round' : 'butt'"
       >
         <title>{{ s.label }}: {{ formatNumber(s.value) }} ({{ formatPct(s.frac) }})</title>
       </path>
@@ -97,7 +98,7 @@ const segs = computed(() => {
   color: var(--n-text-color, #333);
 }
 .donut-total {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 700;
   fill: currentColor;
 }
@@ -115,7 +116,7 @@ const segs = computed(() => {
   align-items: center;
   gap: 8px;
   padding: 4px 0;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .dot {
   width: 9px;

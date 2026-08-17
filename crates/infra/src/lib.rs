@@ -3,7 +3,8 @@
 pub mod crypto;
 pub mod db;
 pub mod models;
+pub mod oc_usage;
 pub mod server;
 pub mod store;
 
-pub use server::{run_gateway, AppState};
+pub use server::{serve_gateway, AppState};

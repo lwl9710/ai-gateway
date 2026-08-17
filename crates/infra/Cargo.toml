@@ -13,6 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 reqwest = { version = "0.12", default-features = true, features = ["stream", "json"] }
+regex = "1"
 aes-gcm = "0.10"
 sha2 = "0.10"
 rand = "0.8"
@@ -20,4 +21,5 @@ bytes = "1"
 futures = "0.3"
 tokio-stream = "0.1"
 http = "1"
+httpdate = "1"
 anyhow = "1"

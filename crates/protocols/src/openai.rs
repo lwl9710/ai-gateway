@@ -115,6 +115,8 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
                         name: f["name"].as_str().unwrap_or("").to_string(),
                         description: f["description"].as_str().map(String::from),
                         input_schema: f.get("parameters").cloned().unwrap_or(Value::Object(Default::default())),
+                        kind: ToolKind::Function,
+                        raw: None,
                     })
                 })
                 .collect()
@@ -126,6 +128,7 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
         top_p: v["top_p"].as_f64(),
         max_tokens: v["max_tokens"].as_u64().map(|n| n as u32),
         stop: parse_stop(v),
+        thinking: None,
     };
 
     Ok(ChatRequest { model, system, messages, tools, params, stream })
@@ -216,14 +219,37 @@ pub fn build_request(ir: &ChatRequest) -> Value {
         body.insert("stop".into(), json!(ir.params.stop));
     }
     if !ir.tools.is_empty() {
+        // Anthropic 服务端内置工具（web_search/computer/text_editor/bash/web_fetch…）
+        // 由 Anthropic 后端执行，OpenAI 兼容上游无法理解：若原样转发，其无 input_schema
+        // 的空 parameters 会被上游校验拒（DeepSeek 报 `type: null` → HTTP 400）。这里在
+        // 跨协议转 OpenAI 出口剔除它们并记日志，仅保留普通 function；同协议 Anthropic
+        // 出口由 anthropic::build_request 原样还原，能力不丢。
         let tools: Vec<Value> = ir
             .tools
             .iter()
-            .map(|t| {
-                json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.input_schema}})
+            .filter_map(|t| {
+                if t.kind == ToolKind::AnthropicBuiltin {
+                    tracing::warn!(
+                        tool = %t.name,
+                        "剔除 Anthropic 内置工具：OpenAI 兼容上游不支持，已降级（搜索等能力不可用）"
+                    );
+                    return None;
+                }
+                // 归一化 parameters：保证顶层 type=object，避免缺 type 被上游校验拒（400）。
+                let params = normalize_object_schema(&t.input_schema);
+                Some(json!({
+                    "type":"function",
+                    "function":{
+                        "name":t.name,
+                        "description":t.description,
+                        "parameters":params,
+                    }
+                }))
             })
             .collect();
-        body.insert("tools".into(), Value::Array(tools));
+        if !tools.is_empty() {
+            body.insert("tools".into(), Value::Array(tools));
+        }
     }
     if ir.stream {
         body.insert("stream".into(), json!(true));
@@ -260,9 +286,16 @@ pub fn parse_response(v: &Value) -> Result<ChatResponse> {
         Some("content_filter") => StopReason::ContentFilter,
         _ => StopReason::Stop,
     };
+    // OpenAI 惯例：prompt_tokens 为输入总量，prompt_tokens_details.cached_tokens 为其中缓存命中子集。
+    // IR 按计费语义归一化：prompt_tokens 只留未缓存部分（按 input 单价），cache_read_tokens 放缓存命中（按 cache_read 单价），
+    // 否则 compute_cost 会把缓存部分在 input 单价上重复计费。build_response 时再重组回 openai 总量语义。
+    let total_prompt = v["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+    let cached = v["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
     let usage = Usage {
-        prompt_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+        prompt_tokens: total_prompt.saturating_sub(cached),
         completion_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        cache_read_tokens: cached,
+        ..Default::default()
     };
     let reasoning = choice
         .and_then(|c| c.get("message"))
@@ -319,16 +352,27 @@ pub fn build_response(ir: &ChatResponse) -> Value {
         StopReason::StopSequence => "stop",
     };
 
+    // 重组 openai 客户端语义：prompt_tokens 为输入总量（未缓存+缓存命中），cached_tokens 放 details。
+    // IR 内部 prompt_tokens 只含未缓存部分，这里加回 cache 部分还原 openai 期望的总量。
+    let total_prompt = ir.usage.prompt_tokens + ir.usage.cache_creation_tokens + ir.usage.cache_read_tokens;
+    let total_tokens = total_prompt + ir.usage.completion_tokens;
+    let mut usage = Map::new();
+    usage.insert("prompt_tokens".into(), json!(total_prompt));
+    usage.insert("completion_tokens".into(), json!(ir.usage.completion_tokens));
+    usage.insert("total_tokens".into(), json!(total_tokens));
+    if ir.usage.cache_read_tokens > 0 {
+        usage.insert(
+            "prompt_tokens_details".into(),
+            json!({"cached_tokens": ir.usage.cache_read_tokens}),
+        );
+    }
+
     json!({
         "id": format!("chatcmpl-{}", now_hex()),
         "object": "chat.completion",
         "model": ir.model,
         "choices":[{"index":0,"message":Value::Object(message),"finish_reason":finish}],
-        "usage":{
-            "prompt_tokens": ir.usage.prompt_tokens,
-            "completion_tokens": ir.usage.completion_tokens,
-            "total_tokens": ir.usage.prompt_tokens + ir.usage.completion_tokens,
-        }
+        "usage": Value::Object(usage)
     })
 }
 

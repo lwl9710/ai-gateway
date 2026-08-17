@@ -1,9 +1,119 @@
+/* =====================================================================
+ * AIGateway · 方案 27「卡片矩阵」双主题令牌
+ * 亮色（默认，:root）：冷白画布 #f2f5f8 / 白卡 / 天蓝 #0284c7
+ * 暗色（:root[data-theme='dark']）：深蓝黑 #0c1017 / #111620 / 天青 #38bdf8
+ * 由 composables/useTheme 单例驱动 data-theme 切换；naive-ui 与 ECharts
+ * 调色板与此同源（见 useTheme.ts / App.vue overrides）。
+ * 令牌挂全局，确保 NModal / NPopconfirm 传送到 <body> 后仍可用。
+ * ===================================================================== */
+
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+
+  /* 画布 / 表面 */
+  --canvas: #f2f5f8;
+  --surface-elevated: #ffffff; /* 卡片 */
+  --surface-panel2: #f1f5f9; /* 内嵌块 */
+  --surface-sunken: #e9eef3; /* 内陷区 */
+  --surface-1: rgba(15, 28, 43, 0.04);
+  --surface-2: rgba(15, 28, 43, 0.07);
+
+  /* 边框 */
+  --border-hairline: #e2e8f0;
+  --border-subtle: #dbe3ea;
+  --border-strong: #c9d4de;
+
+  /* 文字 */
+  --text-strong: #0f1c2b;
+  --text-default: #3d4a57;
+  --text-muted: #5b6b7a;
+  --text-faint: #8593a3;
+
+  /* 品牌（天蓝） */
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-tint: rgba(2, 132, 199, 0.10);
+  --accent-tint-strong: rgba(2, 132, 199, 0.18);
+
+  /* 语义色 */
+  --success: #16a34a;
+  --success-tint: rgba(22, 163, 74, 0.10);
+  --warning: #d97706;
+  --warning-tint: rgba(217, 119, 6, 0.10);
+  --error: #dc2626;
+  --error-tint: rgba(220, 38, 38, 0.08);
+  --info: #0284c7;
+  --info-tint: rgba(2, 132, 199, 0.10);
+
+  /* 协议品牌色（StatusPill 等） */
+  --brand-openai: #0f9d77;
+  --brand-openai-bg: rgba(16, 163, 127, 0.12);
+  --brand-anthropic: #c26343;
+  --brand-anthropic-bg: rgba(217, 119, 87, 0.14);
+
+  /* 阴影（卡片极淡投影；暗色无投影靠边框） */
+  --shadow-card: 0 1px 2px rgba(15, 28, 43, 0.04);
+  --shadow-card-hover: 0 2px 8px rgba(15, 28, 43, 0.08);
+  --shadow-popover: 0 6px 20px rgba(15, 28, 43, 0.12);
+  --shadow-chip: none;
+  --card-shadow: var(--shadow-card);
+
+  /* 圆角 */
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-pill: 999px;
 }
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --canvas: #0c1017;
+  --surface-elevated: #111620; /* 卡片 */
+  --surface-panel2: #161d27; /* 内嵌块 */
+  --surface-sunken: #0a0d12; /* 内陷区 */
+  --surface-1: rgba(255, 255, 255, 0.04);
+  --surface-2: rgba(255, 255, 255, 0.07);
+
+  --border-hairline: #1d2530;
+  --border-subtle: #232b36;
+  --border-strong: #31404f;
+
+  --text-strong: #eef3f8;
+  --text-default: #cdd6e0;
+  --text-muted: #9aa7b4;
+  --text-faint: #6b7684;
+
+  --accent: #38bdf8;
+  --accent-hover: #7dd3fc;
+  --accent-tint: rgba(56, 189, 248, 0.12);
+  --accent-tint-strong: rgba(56, 189, 248, 0.22);
+
+  --success: #4ade80;
+  --success-tint: rgba(74, 222, 128, 0.12);
+  --warning: #fbbf24;
+  --warning-tint: rgba(251, 191, 36, 0.12);
+  --error: #f87171;
+  --error-tint: rgba(248, 113, 113, 0.12);
+  --info: #38bdf8;
+  --info-tint: rgba(56, 189, 248, 0.12);
+
+  --brand-openai: #34d8b0;
+  --brand-anthropic: #e89578;
+
+  --shadow-card: none;
+  --shadow-card-hover: none;
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+/* --------------------------------------------------------------------- */
 
 * {
   box-sizing: border-box;
+}
+
+/* 防白屏闪烁：WebView 首帧即用画布色 */
+html {
+  background: var(--canvas);
 }
 
 html,
@@ -12,24 +122,79 @@ body,
   margin: 0;
   padding: 0;
   height: 100%;
+  background: var(--canvas);
+  color: var(--text-default);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Microsoft YaHei', Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.35);
-  border-radius: 4px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.55);
+::selection {
+  background: var(--accent);
+  color: var(--canvas);
 }
 
+/* 无边框窗口拖拽区：禁止文本选中 */
+[data-tauri-drag-region] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-faint);
+  background-clip: padding-box;
+}
+
+/* 工具类 */
 .mono {
   font-family: 'JetBrains Mono', 'Fira Code', 'SF Mono', Consolas, monospace;
+}
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+/* 通用卡片：SectionCard 之外的无标题卡片共用。
+ * --compact：更小内距与间距；--fill：撑满父格；--hover：悬停边框加深。 */
+.app-card {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.15s ease;
+}
+.app-card--compact {
+  padding: 12px 14px;
+  gap: 10px;
+}
+.app-card--fill {
+  height: 100%;
+  box-sizing: border-box;
+}
+.app-card--hover:hover {
+  border-color: var(--border-strong);
+}
+
+/* 统一可聚焦元素的可见焦点环 */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

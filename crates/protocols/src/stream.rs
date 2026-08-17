@@ -159,10 +159,22 @@ impl StreamDecoder for OpenAiDecoder {
             }
         }
         if let Some(usage) = v.get("usage") {
-            out.push(ChatEvent::Usage {
-                prompt: usage["prompt_tokens"].as_u64().unwrap_or(0),
-                completion: usage["completion_tokens"].as_u64().unwrap_or(0),
-            });
+            // 常驻：记录上游流末原始 usage，与 anthropic 路径对照。
+            // OpenAI 惯例 completion_tokens 含 reasoning（completion_tokens_details.reasoning_tokens 为其子集）。
+            tracing::info!(target: "upstream_usage",
+                upstream = "openai",
+                model = ?v.get("model").and_then(|m| m.as_str()),
+                usage = %usage, "上游流末 usage 原文");
+            // 与 openai::parse_response 一致：拆出 cached_tokens，prompt_tokens 只留未缓存部分，
+            // 避免 compute_cost 把缓存命中按 input 单价重复计费。
+            let total_prompt = usage["prompt_tokens"].as_u64().unwrap_or(0);
+            let cached = usage["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+            out.push(ChatEvent::Usage(Usage {
+                prompt_tokens: total_prompt.saturating_sub(cached),
+                completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+                cache_read_tokens: cached,
+                ..Default::default()
+            }));
         }
         out
     }
@@ -172,13 +184,21 @@ impl StreamDecoder for OpenAiDecoder {
 
 pub struct AnthropicDecoder {
     prompt_tokens: u64,
+    cache_creation_tokens: u64,
+    cache_read_tokens: u64,
     block_to_tool: HashMap<usize, usize>,
     next_tool: usize,
 }
 
 impl AnthropicDecoder {
     pub fn new() -> Self {
-        Self { prompt_tokens: 0, block_to_tool: HashMap::new(), next_tool: 0 }
+        Self {
+            prompt_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_read_tokens: 0,
+            block_to_tool: HashMap::new(),
+            next_tool: 0,
+        }
     }
 }
 
@@ -193,7 +213,11 @@ impl StreamDecoder for AnthropicDecoder {
         match typ {
             "message_start" => {
                 let model = v["message"]["model"].as_str().unwrap_or("").to_string();
-                self.prompt_tokens = v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0);
+                // cache 字段仅在 message_start 的 message.usage 中携带（message_delta 无）。
+                let u = &v["message"]["usage"];
+                self.prompt_tokens = u["input_tokens"].as_u64().unwrap_or(0);
+                self.cache_creation_tokens = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                self.cache_read_tokens = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
                 out.push(ChatEvent::Start { model });
             }
             "content_block_start" => {
@@ -235,8 +259,32 @@ impl StreamDecoder for AnthropicDecoder {
                 if let Some(reason) = v["delta"]["stop_reason"].as_str() {
                     out.push(ChatEvent::Finish { reason: stop_from_anthropic(reason) });
                 }
-                let completion = v["usage"]["output_tokens"].as_u64().unwrap_or(0);
-                out.push(ChatEvent::Usage { prompt: self.prompt_tokens, completion });
+                let u = &v["usage"];
+                // 常驻：记录上游 message_delta 的原始 usage（思考/缓存档位核对用）。
+                // target=upstream_usage 便于过滤；每流仅一条，量低。
+                if !u.is_null() {
+                    tracing::info!(target: "upstream_usage",
+                        upstream = "anthropic", usage = %u, "上游 message_delta usage 原文");
+                }
+                // 部分上游（如 GLM 的 anthropic 端点）把 input / cache 字段放在 message_delta，
+                // 而非标准的 message_start。这里从 delta 再读一遍，用 max 补齐 message_start 缺失的值：
+                // 标准上游 delta 不带这些字段（as_u64 为 None），不会覆盖 start 的值。
+                if let Some(it) = u["input_tokens"].as_u64() {
+                    self.prompt_tokens = self.prompt_tokens.max(it);
+                }
+                if let Some(cc) = u["cache_creation_input_tokens"].as_u64() {
+                    self.cache_creation_tokens = self.cache_creation_tokens.max(cc);
+                }
+                if let Some(cr) = u["cache_read_input_tokens"].as_u64() {
+                    self.cache_read_tokens = self.cache_read_tokens.max(cr);
+                }
+                let completion = u["output_tokens"].as_u64().unwrap_or(0);
+                out.push(ChatEvent::Usage(Usage {
+                    prompt_tokens: self.prompt_tokens,
+                    completion_tokens: completion,
+                    cache_creation_tokens: self.cache_creation_tokens,
+                    cache_read_tokens: self.cache_read_tokens,
+                }));
             }
             _ => {}
         }
@@ -307,10 +355,24 @@ impl StreamEncoder for OpenAiEncoder {
                     "choices":[{"index":0,"delta":{},"finish_reason":stop_to_openai(reason)}]
                 })));
             }
-            ChatEvent::Usage { prompt, completion } => {
+            ChatEvent::Usage(u) => {
+                // 重组 openai 客户端语义：prompt_tokens 为输入总量（未缓存+缓存命中），cached_tokens 放 details。
+                // 跨协议 Anthropic→OpenAI 时不再丢 cache 信息。
+                let total_prompt = u.prompt_tokens + u.cache_creation_tokens + u.cache_read_tokens;
+                let completion = u.completion_tokens;
+                let mut usage = serde_json::Map::new();
+                usage.insert("prompt_tokens".into(), json!(total_prompt));
+                usage.insert("completion_tokens".into(), json!(completion));
+                usage.insert("total_tokens".into(), json!(total_prompt + completion));
+                if u.cache_read_tokens > 0 {
+                    usage.insert(
+                        "prompt_tokens_details".into(),
+                        json!({"cached_tokens": u.cache_read_tokens}),
+                    );
+                }
                 out.push(self.data(json!({
                     "id": self.id, "object":"chat.completion.chunk", "model": self.model, "choices":[],
-                    "usage":{"prompt_tokens":prompt,"completion_tokens":completion,"total_tokens":prompt+completion}
+                    "usage": Value::Object(usage)
                 })));
             }
         }
@@ -446,12 +508,25 @@ impl StreamEncoder for AnthropicEncoder {
                 self.close_all(&mut out);
                 self.pending_stop = Some(reason);
             }
-            ChatEvent::Usage { prompt: _, completion } => {
+            ChatEvent::Usage(u) => {
                 let stop = self.pending_stop.take().map(stop_to_anthropic).unwrap_or("end_turn");
+                // output_tokens 是 Anthropic 规范 message_delta 的标准字段；input/cache 本属 message_start，
+                // 但网关在 Start 时还未拿到 usage（decoder 要等 message_delta 才 emit Usage），message_start 只能填 0。
+                // 这里把 input/cache 一并写入 message_delta，让读取 usage 的 anthropic 客户端能拿到真实输入/缓存值，
+                // 否则客户端侧 input_tokens 恒为 0（与 DB 侧记录不一致）。
+                let mut usage = serde_json::Map::new();
+                usage.insert("input_tokens".into(), json!(u.prompt_tokens));
+                usage.insert("output_tokens".into(), json!(u.completion_tokens));
+                if u.cache_creation_tokens > 0 {
+                    usage.insert("cache_creation_input_tokens".into(), json!(u.cache_creation_tokens));
+                }
+                if u.cache_read_tokens > 0 {
+                    usage.insert("cache_read_input_tokens".into(), json!(u.cache_read_tokens));
+                }
                 out.push(self.raw(
                     "message_delta",
                     json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null},
-                        "usage":{"output_tokens":completion}}),
+                        "usage": Value::Object(usage)}),
                 ));
             }
         }
@@ -490,8 +565,7 @@ pub struct StreamCollector {
     text: String,
     reasoning: String,
     tools: BTreeMap<usize, ToolAcc>,
-    usage_prompt: u64,
-    usage_completion: u64,
+    usage: Usage,
     finish: Option<StopReason>,
 }
 
@@ -518,9 +592,8 @@ impl StreamCollector {
                     .push_str(&fragment);
             }
             ChatEvent::ToolUseEnd { .. } => {}
-            ChatEvent::Usage { prompt, completion } => {
-                self.usage_prompt = prompt;
-                self.usage_completion = completion;
+            ChatEvent::Usage(u) => {
+                self.usage = u;
             }
             ChatEvent::Finish { reason } => self.finish = Some(reason),
         }
@@ -543,10 +616,7 @@ impl StreamCollector {
             model: self.model,
             content,
             finish_reason: self.finish.unwrap_or(StopReason::Stop),
-            usage: Usage {
-                prompt_tokens: self.usage_prompt,
-                completion_tokens: self.usage_completion,
-            },
+            usage: self.usage,
             reasoning: if self.reasoning.is_empty() { None } else { Some(self.reasoning) },
         }
     }
@@ -608,7 +678,7 @@ mod tests {
         c.push(ChatEvent::ToolUseStart { tool_index: 0, id: "t1".into(), name: "get".into() });
         c.push(ChatEvent::ToolUseDelta { tool_index: 0, fragment: "{\"q\":".into() });
         c.push(ChatEvent::ToolUseDelta { tool_index: 0, fragment: "1}".into() });
-        c.push(ChatEvent::Usage { prompt: 10, completion: 5 });
+        c.push(ChatEvent::Usage(Usage { prompt_tokens: 10, completion_tokens: 5, ..Default::default() }));
         c.push(ChatEvent::Finish { reason: StopReason::ToolUse });
         let r = c.finish();
         assert_eq!(r.model, "m");

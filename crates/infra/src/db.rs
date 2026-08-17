@@ -13,12 +13,17 @@ pub async fn init_db(path: &str, crypto: &Crypto) -> Result<SqlitePool> {
     // Windows 路径反斜杠 → 正斜杠，避免破坏 sqlite: URL
     let norm = path.replace('\\', "/");
     let url = format!("sqlite://{norm}?mode=rwc");
+    // 仅在数据库文件不存在（首次安装）时 seed 默认供应商/密钥；已有库绝不复活用户手动删除的配置。
+    // 须在 connect（mode=rwc 会自动建文件）之前判断。
+    let is_new = !std::path::Path::new(path).exists();
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
         .connect(&url)
         .await?;
     schema(&pool).await?;
-    seed(&pool, crypto).await?;
+    if is_new {
+        seed(&pool, crypto).await?;
+    }
     Ok(pool)
 }
 
@@ -97,27 +102,27 @@ async fn schema(db: &SqlitePool) -> Result<()> {
     let _ = sqlx::query("ALTER TABLE provider_keys ADD COLUMN cooldown_until INTEGER")
         .execute(db)
         .await;
-    // usage_records.provider_protocol（后续新增；列已存在则忽略）
-    let _ = sqlx::query("ALTER TABLE usage_records ADD COLUMN provider_protocol TEXT")
-        .execute(db)
-        .await;
-    // usage_records.error（失败原因；列已存在则忽略错误）
-    let _ = sqlx::query("ALTER TABLE usage_records ADD COLUMN error TEXT")
-        .execute(db)
-        .await;
-
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS model_pricing (
             id TEXT PRIMARY KEY,
             model TEXT NOT NULL UNIQUE,
             input_per_1k REAL NOT NULL,
             output_per_1k REAL NOT NULL,
+            cache_creation_input_per_1k REAL NOT NULL DEFAULT 0,
+            cache_read_input_per_1k REAL NOT NULL DEFAULT 0,
             currency TEXT NOT NULL DEFAULT 'USD',
             updated_at INTEGER NOT NULL
         )",
     )
     .execute(db)
     .await?;
+    // 旧版本库（建表时无 cache 单价列）补列。
+    let _ = sqlx::query("ALTER TABLE model_pricing ADD COLUMN cache_creation_input_per_1k REAL NOT NULL DEFAULT 0")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE model_pricing ADD COLUMN cache_read_input_per_1k REAL NOT NULL DEFAULT 0")
+        .execute(db)
+        .await;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS usage_records (
             id TEXT PRIMARY KEY,
@@ -125,10 +130,13 @@ async fn schema(db: &SqlitePool) -> Result<()> {
             gateway_key_id TEXT,
             provider_id TEXT,
             provider_name TEXT,
+            provider_protocol TEXT,
             model TEXT,
             protocol TEXT,
             prompt_tokens INTEGER NOT NULL DEFAULT 0,
             completion_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
             cost_usd REAL NOT NULL DEFAULT 0,
             latency_ms INTEGER NOT NULL DEFAULT 0,
             status INTEGER NOT NULL DEFAULT 0,
@@ -139,24 +147,100 @@ async fn schema(db: &SqlitePool) -> Result<()> {
     )
     .execute(db)
     .await?;
+    // 为旧版本库（建表时无此列）补列。必须在 CREATE TABLE 之后执行：
+    // 首次建库时表尚不存在，提前 ALTER 会静默失败，导致全新安装的表永久缺
+    // provider_protocol 列，所有引用该列的 SQL（record_usage / list_logs）报 no such column。
+    let _ = sqlx::query("ALTER TABLE usage_records ADD COLUMN provider_protocol TEXT")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE usage_records ADD COLUMN error TEXT")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE usage_records ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE usage_records ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0")
+        .execute(db)
+        .await;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS settings (
             id INTEGER PRIMARY KEY DEFAULT 1,
             listen_host TEXT NOT NULL DEFAULT '127.0.0.1',
             port INTEGER NOT NULL DEFAULT 8787,
             log_body INTEGER NOT NULL DEFAULT 0,
-            log_retention_days INTEGER NOT NULL DEFAULT 14
+            log_retention_days INTEGER NOT NULL DEFAULT 14,
+            key_cooldown_enabled INTEGER NOT NULL DEFAULT 1,
+            log_to_file INTEGER NOT NULL DEFAULT 0,
+            retry_max INTEGER NOT NULL DEFAULT 2,
+            retry_base_ms INTEGER NOT NULL DEFAULT 500,
+            health_check_interval_secs INTEGER NOT NULL DEFAULT 30
         )",
     )
     .execute(db)
     .await?;
 
+    // settings.key_cooldown_enabled（新增；列已存在则忽略错误）
+    let _ = sqlx::query("ALTER TABLE settings ADD COLUMN key_cooldown_enabled INTEGER NOT NULL DEFAULT 1")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE settings ADD COLUMN log_to_file INTEGER NOT NULL DEFAULT 0")
+        .execute(db)
+        .await;
+    // 重试与指数退避（5xx/超时/网络错时同候选重试；429 走冷却不重试，见 server.rs）。
+    let _ = sqlx::query("ALTER TABLE settings ADD COLUMN retry_max INTEGER NOT NULL DEFAULT 2")
+        .execute(db)
+        .await;
+    let _ = sqlx::query("ALTER TABLE settings ADD COLUMN retry_base_ms INTEGER NOT NULL DEFAULT 500")
+        .execute(db)
+        .await;
+    // 头部状态灯探活间隔（秒，默认 30）：纯前端轮询消费。
+    let _ = sqlx::query("ALTER TABLE settings ADD COLUMN health_check_interval_secs INTEGER NOT NULL DEFAULT 30")
+        .execute(db)
+        .await;
+
+    // OpenCode Go 订阅账号：auth_cookie 用 AES-256-GCM 加密落盘（同 provider_keys 范式）。
+    // 用量查询频率低（用户点按钮触发），上次查询的快照内联在本行，list 一次查全即可展示，
+    // 免 JOIN / 免独立 cache 表。last_groups 存 serde_json 序列化的用量组数组字符串。
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS oc_accounts (
+            id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            auth_cookie_cipher BLOB NOT NULL,
+            auth_cookie_nonce BLOB NOT NULL,
+            workspace_id TEXT NOT NULL,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            last_query_at INTEGER,
+            last_query_ok INTEGER,
+            last_error TEXT,
+            last_data TEXT,
+            last_groups TEXT
+        )",
+    )
+    .execute(db)
+    .await?;
+    // 默认账号唯一：部分唯一索引，允许多行 is_default=0 但只允许一行 is_default=1
+    let _ = sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS oc_accounts_single_default ON oc_accounts(is_default) WHERE is_default = 1",
+    )
+    .execute(db)
+    .await;
+
+    // least-used 路由策略按 (provider_id, model) 聚合 usage_records 累计用量，
+    // 建组合索引避免每次路由全表扫描。
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_usage_provider_model ON usage_records(provider_id, model)",
+    )
+    .execute(db)
+    .await;
+
     Ok(())
 }
 
 /// 首次运行 seed 默认 OpenAI provider + 默认网关密钥。
-/// 支持 env 覆盖，便于本地联调：
-///   OPENAI_API_KEY —— 默认 provider 的上游密钥（每次启动以当前值加密入库）
+/// 支持 env 覆盖，便于本地联调（仅在首次创建数据库时生效）：
+///   OPENAI_API_KEY —— 默认 provider 的上游密钥
 ///   GATEWAY_KEY    —— 默认网关密钥（默认 gw-dev-123456）
 async fn seed(db: &SqlitePool, crypto: &Crypto) -> Result<()> {
     let now = SystemTime::now()
@@ -271,24 +355,43 @@ async fn seed(db: &SqlitePool, crypto: &Crypto) -> Result<()> {
         .await?;
     }
 
-    // 内置默认模型单价（开箱即计费，可在 UI 覆盖）
-    for (model, inp, out) in [
-        ("gpt-4o", 0.0025, 0.01),
-        ("gpt-4o-mini", 0.00015, 0.0006),
-        ("claude-sonnet-4", 0.003, 0.015),
-        ("claude-haiku-4", 0.001, 0.005),
-        ("deepseek-chat", 0.00027, 0.0011),
-        ("mock-model", 0.0, 0.0),
+    // 内置默认模型单价（开箱即计费，可在 UI 覆盖）。
+    // cache 单价仅 Anthropic prompt caching 适用（cache_creation ≈ 1.25x input，cache_read ≈ 0.1x input）。
+    for (model, inp, out, cc, cr) in [
+        ("gpt-4o", 0.0025, 0.01, 0.0, 0.0),
+        ("gpt-4o-mini", 0.00015, 0.0006, 0.0, 0.0),
+        ("claude-sonnet-4", 0.003, 0.015, 0.00375, 0.0003),
+        ("claude-haiku-4", 0.001, 0.005, 0.00125, 0.0001),
+        ("deepseek-chat", 0.00027, 0.0011, 0.0, 0.0),
+        ("mock-model", 0.0, 0.0, 0.0, 0.0),
     ] {
         sqlx::query(
-            "INSERT OR IGNORE INTO model_pricing (id, model, input_per_1k, output_per_1k, currency, updated_at)
-             VALUES (?, ?, ?, ?, 'USD', ?)",
+            "INSERT OR IGNORE INTO model_pricing (id, model, input_per_1k, output_per_1k, cache_creation_input_per_1k, cache_read_input_per_1k, currency, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'USD', ?)",
         )
         .bind(format!("mp-{model}"))
         .bind(model)
         .bind(inp)
         .bind(out)
+        .bind(cc)
+        .bind(cr)
         .bind(now)
+        .execute(db)
+        .await?;
+    }
+
+    // 旧库回填：claude 系列 cache 单价此前为 0，仅当仍为默认 0 时补，避免覆盖用户自定义值。
+    for (model, cc, cr) in [
+        ("claude-sonnet-4", 0.00375, 0.0003),
+        ("claude-haiku-4", 0.00125, 0.0001),
+    ] {
+        sqlx::query(
+            "UPDATE model_pricing SET cache_creation_input_per_1k = ?, cache_read_input_per_1k = ?
+             WHERE model = ? AND cache_creation_input_per_1k = 0 AND cache_read_input_per_1k = 0",
+        )
+        .bind(cc)
+        .bind(cr)
+        .bind(model)
         .execute(db)
         .await?;
     }

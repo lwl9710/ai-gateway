@@ -1,6 +1,6 @@
 //! 流式转换 golden 测试：OpenAI SSE ⇄ Anthropic SSE（文本 + 工具调用增量）。
 
-use gateway_core::{ChatEvent, Protocol, StopReason};
+use gateway_core::{ChatEvent, Protocol, StopReason, Usage};
 use gateway_protocols::stream::{decoder, encoder, SseParser};
 use serde_json::{json, Value};
 
@@ -147,4 +147,124 @@ fn sse_parser_splits_events() {
     got.extend(p.push(b"ta\ndata: {\"b\":2}\n\n"));
     assert_eq!(got.len(), 2);
     assert_eq!(got[1].data, "{\"b\":2}");
+}
+
+#[test]
+fn anthropic_cache_tokens_propagated() {
+    // message_start 携带 cache_creation/cache_read 字段，应被 AnthropicDecoder 带出到 ChatEvent::Usage。
+    let sse = anthropic_ev("message_start", json!({
+        "type":"message_start",
+        "message":{"model":"claude","usage":{"input_tokens":100,"cache_creation_input_tokens":4000,"cache_read_input_tokens":8000}}
+    }))
+        + &anthropic_ev("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}))
+        + &anthropic_ev("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}))
+        + &anthropic_ev("content_block_stop", json!({"type":"content_block_stop","index":0}))
+        + &anthropic_ev("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}))
+        + &anthropic_ev("message_stop", json!({"type":"message_stop"}));
+
+    let events = decode_all(Protocol::Anthropic, &sse);
+    let usage = events.iter().find_map(|e| match e {
+        ChatEvent::Usage(u) => Some(u.clone()),
+        _ => None,
+    });
+    let usage = usage.expect("应有 ChatEvent::Usage");
+    assert_eq!(usage.prompt_tokens, 100);
+    assert_eq!(usage.completion_tokens, 50);
+    assert_eq!(usage.cache_creation_tokens, 4000);
+    assert_eq!(usage.cache_read_tokens, 8000);
+}
+
+#[test]
+fn anthropic_cache_absent_defaults_zero() {
+    // 旧上游不返回 cache 字段时，Usage 的 cache 部分应为 0（unwrap_or 兼容）。
+    let sse = anthropic_ev("message_start", json!({
+        "type":"message_start","message":{"model":"claude","usage":{"input_tokens":3}}
+    }))
+        + &anthropic_ev("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}))
+        + &anthropic_ev("message_stop", json!({"type":"message_stop"}));
+
+    let events = decode_all(Protocol::Anthropic, &sse);
+    let usage = events.iter().find_map(|e| match e {
+        ChatEvent::Usage(u) => Some(u.clone()),
+        _ => None,
+    });
+    let usage: Usage = usage.expect("应有 ChatEvent::Usage");
+    assert_eq!(usage.cache_creation_tokens, 0);
+    assert_eq!(usage.cache_read_tokens, 0);
+}
+
+#[test]
+fn anthropic_usage_in_message_delta_when_start_empty() {
+    // GLM 等上游把 input / cache 全放在 message_delta（message_start 不带 usage 字段），
+    // 解码器应从 message_delta 补齐，否则 prompt_tokens / cache_read 会落库为 0（token 列严重偏小）。
+    let sse = anthropic_ev("message_start", json!({
+        "type":"message_start",
+        "message":{"model":"glm-5.2","usage":{"input_tokens":0,"output_tokens":0}}
+    }))
+        + &anthropic_ev("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}))
+        + &anthropic_ev("message_delta", json!({
+            "type":"message_delta","delta":{"stop_reason":"end_turn"},
+            "usage":{"input_tokens":163,"cache_read_input_tokens":13056,"output_tokens":89}
+        }))
+        + &anthropic_ev("message_stop", json!({"type":"message_stop"}));
+
+    let events = decode_all(Protocol::Anthropic, &sse);
+    let usage = events.iter().find_map(|e| match e {
+        ChatEvent::Usage(u) => Some(u.clone()),
+        _ => None,
+    });
+    let usage: Usage = usage.expect("应有 ChatEvent::Usage");
+    assert_eq!(usage.prompt_tokens, 163, "delta 里的 input_tokens 应被补齐");
+    assert_eq!(usage.cache_read_tokens, 13056, "delta 里的 cache_read 应被补齐");
+    assert_eq!(usage.completion_tokens, 89);
+}
+
+#[test]
+fn anthropic_usage_start_and_delta_merged_without_double_count() {
+    // 标准 Anthropic：input/cache 在 message_start，output 在 message_delta。
+    // delta 不带 input/cache（None），不应覆盖 start 的值；确认修复未破坏标准路径。
+    let sse = anthropic_ev("message_start", json!({
+        "type":"message_start",
+        "message":{"model":"claude","usage":{"input_tokens":100,"cache_read_input_tokens":8000}}
+    }))
+        + &anthropic_ev("message_delta", json!({
+            "type":"message_delta","delta":{"stop_reason":"end_turn"},
+            "usage":{"output_tokens":50}
+        }))
+        + &anthropic_ev("message_stop", json!({"type":"message_stop"}));
+    let events = decode_all(Protocol::Anthropic, &sse);
+    let usage = events.iter().find_map(|e| match e {
+        ChatEvent::Usage(u) => Some(u.clone()),
+        _ => None,
+    });
+    let usage: Usage = usage.expect("应有 ChatEvent::Usage");
+    assert_eq!(usage.prompt_tokens, 100);
+    assert_eq!(usage.cache_read_tokens, 8000);
+    assert_eq!(usage.completion_tokens, 50);
+}
+
+#[test]
+fn anthropic_encoder_delta_carries_input_and_cache_roundtrip() {
+    // 客户端走 anthropic 协议：网关在 message_start 拿不到 usage（Start 时还没数据），input/cache 只能放进 message_delta。
+    // 编码后再解码应能还原（依赖 decoder 的 message_delta 补读），证明客户端侧能拿到真实 input/cache 而非恒 0。
+    let events = vec![
+        ChatEvent::Start { model: "claude".into() },
+        ChatEvent::Usage(Usage {
+            prompt_tokens: 163,
+            completion_tokens: 89,
+            cache_read_tokens: 13056,
+            ..Default::default()
+        }),
+        ChatEvent::Finish { reason: StopReason::Stop },
+    ];
+    let sse = encode_all(Protocol::Anthropic, events);
+    let decoded = decode_all(Protocol::Anthropic, &sse);
+    let usage = decoded.iter().find_map(|e| match e {
+        ChatEvent::Usage(u) => Some(u.clone()),
+        _ => None,
+    });
+    let usage: Usage = usage.expect("应有 ChatEvent::Usage");
+    assert_eq!(usage.prompt_tokens, 163, "encoder 应把 input 带入 message_delta 供客户端读取");
+    assert_eq!(usage.completion_tokens, 89);
+    assert_eq!(usage.cache_read_tokens, 13056);
 }

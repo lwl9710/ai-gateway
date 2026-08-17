@@ -10,3 +10,10 @@ ui/dist
 
 # OS / editor
 .DS_Store
+
+# 移植来源参考（Python 参考实现，不入仓；Rust 版见 crates/infra/src/oc_usage）
+/example/
+.claude
+.zcode
+design
+docs

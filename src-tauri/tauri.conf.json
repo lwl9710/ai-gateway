@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ai-gateway",
+  "productName": "AIGateway",
   "version": "0.1.0",
   "identifier": "com.ai-gateway.app",
   "build": {
@@ -13,14 +13,17 @@
     "windows": [
       {
         "label": "main",
-        "title": "AI Gateway",
+        "title": "AIGateway",
         "width": 1280,
         "height": 800,
         "minWidth": 960,
         "minHeight": 600,
         "resizable": true,
         "center": true,
-        "fullscreen": false
+        "fullscreen": false,
+        "decorations": true,
+        "hiddenTitle": true,
+        "titleBarStyle": "Overlay"
       }
     ],
     "security": {

@@ -53,10 +53,32 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
         .and_then(|t| t.as_array())
         .map(|arr| {
             arr.iter()
-                .map(|t| ToolDef {
-                    name: t["name"].as_str().unwrap_or("").to_string(),
-                    description: t["description"].as_str().map(String::from),
-                    input_schema: t.get("input_schema").cloned().unwrap_or(Value::Object(Default::default())),
+                .map(|t| {
+                    // Anthropic 内置工具带顶层 `type`（如 web_search_20250305）且无
+                    // input_schema；普通 function 无 type。据此区分，内置工具保留 raw
+                    // 供同协议出口原样还原，跨协议转 OpenAI 时剔除。
+                    let builtin = t
+                        .get("type")
+                        .and_then(|x| x.as_str())
+                        .map(is_anthropic_builtin_tool_type)
+                        .unwrap_or(false);
+                    let name = t["name"].as_str().unwrap_or("").to_string();
+                    let description = t["description"].as_str().map(String::from);
+                    let input_schema = t
+                        .get("input_schema")
+                        .cloned()
+                        .unwrap_or(Value::Object(Default::default()));
+                    ToolDef {
+                        name,
+                        description,
+                        input_schema,
+                        kind: if builtin {
+                            ToolKind::AnthropicBuiltin
+                        } else {
+                            ToolKind::Function
+                        },
+                        raw: if builtin { Some(t.clone()) } else { None },
+                    }
                 })
                 .collect()
         })
@@ -70,6 +92,9 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
             .as_array()
             .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
             .unwrap_or_default(),
+        // 顶层 thinking 配置原样保留，build_request 时透传给 anthropic 上游。
+        // 非 object（null/缺省）视为未设置。
+        thinking: v.get("thinking").filter(|t| t.is_object()).cloned(),
     };
 
     Ok(ChatRequest { model, system, messages, tools, params, stream })
@@ -169,11 +194,32 @@ pub fn build_request(ir: &ChatRequest) -> Value {
     if !ir.params.stop.is_empty() {
         body.insert("stop_sequences".into(), json!(ir.params.stop));
     }
+    if let Some(thinking) = &ir.params.thinking {
+        // 同协议透传：让上游按客户端原始 thinking 配置决定是否开思考。
+        body.insert("thinking".into(), thinking.clone());
+    }
     if !ir.tools.is_empty() {
         let tools: Vec<Value> = ir
             .tools
             .iter()
-            .map(|t| json!({"name":t.name,"description":t.description,"input_schema":t.input_schema}))
+            .map(|t| {
+                // 内置工具：同协议出口原样还原（保留 type 等服务端字段）。
+                if t.kind == ToolKind::AnthropicBuiltin {
+                    if let Some(raw) = &t.raw {
+                        return raw.clone();
+                    }
+                    // 无 raw（理论不该发生，兜底用 name 重建最小定义）
+                    return json!({"type":"web_search_20250305","name":t.name});
+                }
+                // 普通 function：剔除 default 字段保持与旧行为一致
+                let mut o = Map::new();
+                o.insert("name".into(), json!(t.name));
+                if let Some(d) = &t.description {
+                    o.insert("description".into(), json!(d));
+                }
+                o.insert("input_schema".into(), t.input_schema.clone());
+                Value::Object(o)
+            })
             .collect();
         body.insert("tools".into(), Value::Array(tools));
     }
@@ -212,6 +258,8 @@ pub fn parse_response(v: &Value) -> Result<ChatResponse> {
     let usage = Usage {
         prompt_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
         completion_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
+        cache_creation_tokens: v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+        cache_read_tokens: v["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0),
     };
     Ok(ChatResponse { model, content, finish_reason: finish, usage, reasoning: None })
 }
@@ -242,6 +290,17 @@ pub fn build_response(ir: &ChatResponse) -> Value {
         StopReason::ContentFilter => "end_turn",
     };
 
+    // usage 按需回写 cache 字段（0 时省略，保持与上游协议一致；同协议透传时不丢缓存信息）。
+    let mut usage = serde_json::Map::new();
+    usage.insert("input_tokens".into(), json!(ir.usage.prompt_tokens));
+    usage.insert("output_tokens".into(), json!(ir.usage.completion_tokens));
+    if ir.usage.cache_creation_tokens > 0 {
+        usage.insert("cache_creation_input_tokens".into(), json!(ir.usage.cache_creation_tokens));
+    }
+    if ir.usage.cache_read_tokens > 0 {
+        usage.insert("cache_read_input_tokens".into(), json!(ir.usage.cache_read_tokens));
+    }
+
     json!({
         "id": format!("msg_{}", std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)),
@@ -250,9 +309,6 @@ pub fn build_response(ir: &ChatResponse) -> Value {
         "model": ir.model,
         "content": content,
         "stop_reason": stop_reason,
-        "usage": {
-            "input_tokens": ir.usage.prompt_tokens,
-            "output_tokens": ir.usage.completion_tokens,
-        }
+        "usage": Value::Object(usage)
     })
 }

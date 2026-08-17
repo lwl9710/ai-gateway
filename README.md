@@ -1,10 +1,9 @@
-# AI Gateway
+# AIGateway
 
 一个支持**多协议双向转换**的本地 AI 网关桌面程序：任意客户端工具（Claude Code、OpenCode、Cursor、自写脚本…）用统一的 `gw-` 密钥和地址，经网关访问多个上游 AI 服务商，并在 **OpenAI ⇄ Anthropic** 之间双向转换（含流式）。
 
-- **技术栈**：Tauri 2 + Rust（核心）｜ Vue 3 + Naive UI + Pinia（前端）｜ SQLite
+- **技术栈**：Tauri 2 + Rust（核心）｜ Vue 3 + Naive UI + Pinia + ECharts（前端）｜ SQLite
 - **平台**：Windows + macOS
-- 详细设计见 [`docs/`](./docs)：`REQUIREMENTS.md` / `ARCHITECTURE.md` / `DEVELOPMENT.md`
 
 ## 能力
 

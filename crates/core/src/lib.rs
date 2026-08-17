@@ -6,6 +6,6 @@ pub mod ir;
 pub mod routing;
 
 pub use auth::hash_gateway_key;
-pub use cost::compute_cost;
+pub use cost::{compute_cost, Pricing};
 pub use ir::*;
-pub use routing::{order_targets, RouteTargetRef};
+pub use routing::{order_targets, order_targets_with_rng, primary_target_index, RouteTargetRef};
