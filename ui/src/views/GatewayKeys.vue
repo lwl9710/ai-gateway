@@ -11,6 +11,7 @@ import { formatNumber, formatUsdAgg, formatTime } from '../utils/format'
 import { isTauri } from '../api'
 import PageHeader from '../components/PageHeader.vue'
 import SectionCard from '../components/SectionCard.vue'
+import TokNum from '../components/TokNum.vue'
 
 const store = useGatewayKeysStore()
 const message = useMessage()
@@ -55,7 +56,19 @@ const columns: DataTableColumns<GwRow> = [
     title: 'Token',
     key: 'tokens',
     align: 'right',
-    render: (row) => h('span', { class: 'muted' }, formatNumber(row.tokens)),
+    width: 120,
+    // TokNum 组件：点击切 缩写/精确值 + 悬浮明细（与总览大数、请求日志 Token 列同款）
+    render: (row) =>
+      h(TokNum, {
+        value: row.tokens,
+        placement: 'left',
+        detail: {
+          input: row.prompt_tokens,
+          output: row.completion_tokens,
+          cacheWrite: row.cache_creation_tokens,
+          cacheRead: row.cache_read_tokens,
+        },
+      }),
   },
   {
     title: '费用',

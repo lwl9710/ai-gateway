@@ -31,6 +31,11 @@ export interface GatewayKey {
   created_at: number
   requests: number
   tokens: number
+  /** 输入 / 输出 / 缓存（写入+命中）明细，tokens 为四列之和 */
+  prompt_tokens: number
+  completion_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
   cost_usd: number
 }
 export interface RouteTarget {
@@ -102,6 +107,14 @@ export interface DataFilesInfo {
 export interface UsageTotals {
   requests: number
   tokens: number
+  /** 输入（未缓存 prompt）*/
+  prompt_tokens: number
+  /** 输出（completion）*/
+  completion_tokens: number
+  /** 缓存写入（Anthropic prompt caching）*/
+  cache_creation_tokens: number
+  /** 缓存命中 */
+  cache_read_tokens: number
   cost_usd: number
   success_count: number
 }

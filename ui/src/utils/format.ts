@@ -5,6 +5,11 @@ export function formatNumber(n: number): string {
   return String(Math.round(n))
 }
 
+// 整数千分位（1,234,567）：formatNumber 的精确形态，供「点击查看具体数值」类切换。
+export function formatNumberExact(n: number): string {
+  return Math.round(n).toLocaleString('en-US')
+}
+
 // 距某个 Unix 秒时间点的剩余秒数（空值 / 已过期均返回 0）。
 // 配合 useNow()/useCountdown() 的响应式 now 用，展示冷却 / 重置倒计时。
 export function secsUntil(unixSec: number | null | undefined, nowSec: number = Math.floor(Date.now() / 1000)): number {

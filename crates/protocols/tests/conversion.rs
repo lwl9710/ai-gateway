@@ -43,6 +43,23 @@ fn anthropic_request_to_openai() {
 }
 
 #[test]
+fn openai_stream_request_includes_usage() {
+    // 流式请求必须带 stream_options.include_usage：OpenAI 规范下不带则上游
+    // 不返回 usage，网关侧 token 统计全部落 0。
+    let req = v(r#"{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}"#);
+    let ir = openai::parse_request(&req).unwrap();
+    let out = openai::build_request(&ir);
+    assert_eq!(out["stream"], true);
+    assert_eq!(out["stream_options"]["include_usage"], true);
+
+    // 非流式不应携带 stream_options（部分上游对未知字段报 400）
+    let req2 = v(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#);
+    let ir2 = openai::parse_request(&req2).unwrap();
+    let out2 = openai::build_request(&ir2);
+    assert!(out2.get("stream_options").is_none());
+}
+
+#[test]
 fn openai_tool_calls_to_anthropic_and_back() {
     let req = v(r#"{"model":"gpt-4o","messages":[
         {"role":"user","content":"weather?"},

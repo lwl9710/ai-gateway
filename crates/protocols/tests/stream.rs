@@ -268,3 +268,28 @@ fn anthropic_encoder_delta_carries_input_and_cache_roundtrip() {
     assert_eq!(usage.completion_tokens, 89);
     assert_eq!(usage.cache_read_tokens, 13056);
 }
+
+#[test]
+fn openai_stream_null_usage_ignored_final_usage_kept() {
+    // OpenAI 规范：未请求 include_usage 时每个 chunk 的 usage 为 null。
+    // null 不得产生全零 Usage 事件（StreamCollector last-wins 会用 0 覆盖真实值，
+    // 且每 chunk 刷一行 upstream_usage 日志）；末 chunk 的真实 usage 应被采集。
+    let sse = openai_data(json!({"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}],"usage":null}))
+        + &openai_data(json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}))
+        + &openai_data(json!({"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"total_tokens":107,"prompt_tokens_details":{"cached_tokens":40}}}))
+        + "data: [DONE]\n\n";
+
+    let events = decode_all(Protocol::Openai, &sse);
+    let usages: Vec<&Usage> = events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::Usage(u) => Some(u),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usages.len(), 1, "usage:null 的 chunk 不应产生 Usage 事件");
+    let u = usages[0];
+    assert_eq!(u.prompt_tokens, 60, "prompt 应为总量减缓存命中（100-40）");
+    assert_eq!(u.completion_tokens, 7);
+    assert_eq!(u.cache_read_tokens, 40);
+}

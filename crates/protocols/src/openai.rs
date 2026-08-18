@@ -253,6 +253,9 @@ pub fn build_request(ir: &ChatRequest) -> Value {
     }
     if ir.stream {
         body.insert("stream".into(), json!(true));
+        // OpenAI 规范下流式默认不返回 usage，必须显式请求末 chunk 携带，
+        // 否则网关侧 token 统计为 0。兼容端点（DeepSeek/GLM 等）忽略此字段不受影响。
+        body.insert("stream_options".into(), json!({ "include_usage": true }));
     }
     Value::Object(body)
 }

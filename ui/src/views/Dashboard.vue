@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 总览 · 方案 27「卡片矩阵」：4 KPI 卡（请求 / Token / 成功率 / Go 用量）
+// 总览 · 方案 27「卡片矩阵」：4 KPI 卡（请求 / 成功率 / Token / Go 用量）
 // + 全宽 7 日趋势 + 双栏明细 ×2（供应商占比/模型条 + 最近请求/供应商健康）。
 // 按已确认的取舍：无流量拓扑、无费用指标；图表 ECharts 按需注册（utils/echarts）。
 import { computed, onMounted, ref } from 'vue'
@@ -15,6 +15,7 @@ import { brandColor } from '../utils/brand'
 import { graphic, type EChartsCoreOption } from '../utils/echarts'
 import EChart from '../components/EChart.vue'
 import KeyPoolBar from '../components/KeyPoolBar.vue'
+import TokNum from '../components/TokNum.vue'
 
 const usage = useUsageStore()
 const logs = useLogsStore()
@@ -58,7 +59,59 @@ function sparkPath(vals: number[], w = 100, h = 24): string {
     .join(' ')
 }
 const reqPath = computed(() => sparkPath(usage.daily.map((d) => d.requests)))
-const tokPath = computed(() => sparkPath(usage.daily.map((d) => d.tokens)))
+
+// 成功率卡占比条：成功 / 失败两段（段宽=请求数占比），数据与上方大数同口径
+const succBreak = computed(() => {
+  const total = t.value?.requests ?? 0
+  const fail = Math.max(0, total - (t.value?.success_count ?? 0))
+  return {
+    ok: t.value?.success_count ?? 0,
+    fail,
+    total,
+    okPct: total ? (t.value!.success_count / total) * 100 : 0,
+    failPct: total ? (fail / total) * 100 : 0,
+  }
+})
+
+// 今日 Token 明细：输入（未缓存 prompt）/ 输出 / 缓存（写入+命中），配 KPI 卡占比条；大数可点击切换精度
+const tokBreak = computed(() => {
+  const tt = usage.totals
+  const input = tt?.prompt_tokens ?? 0
+  const output = tt?.completion_tokens ?? 0
+  const cache = (tt?.cache_creation_tokens ?? 0) + (tt?.cache_read_tokens ?? 0)
+  const total = input + output + cache
+  return {
+    input,
+    output,
+    cache,
+    total,
+    // 占比只用于条形宽度；total=0 时全部归零，避免除零
+    inPct: total ? (input / total) * 100 : 0,
+    outPct: total ? (output / total) * 100 : 0,
+    cachePct: total ? (cache / total) * 100 : 0,
+  }
+})
+
+// 三段读数（上行/下行共用一套数据）。大数交给 TokNum 组件（点击切 缩写/精确值 + 悬浮明细），
+// 上下行读数固定不变。
+const tokSegs = computed(() => {
+  const b = tokBreak.value
+  return [
+    { label: '输入', color: 'var(--tok-in)', num: b.input, pct: b.inPct },
+    { label: '输出', color: 'var(--tok-out)', num: b.output, pct: b.outPct },
+    { label: '缓存', color: 'var(--tok-cache)', num: b.cache, pct: b.cachePct },
+  ]
+})
+// TokNum 悬浮明细（缓存拆 写入/命中）
+const tokDetail = computed(() => {
+  const tt = usage.totals
+  return {
+    input: tt?.prompt_tokens ?? 0,
+    output: tt?.completion_tokens ?? 0,
+    cacheWrite: tt?.cache_creation_tokens ?? 0,
+    cacheRead: tt?.cache_read_tokens ?? 0,
+  }
+})
 
 // ===== 矩阵①：7 日趋势（ECharts 折线面积 + tooltip）=====
 const trendOption = computed<EChartsCoreOption>(() => {
@@ -116,7 +169,8 @@ const modelOption = computed<EChartsCoreOption>(() => {
   const rows = usage.byModel.slice(0, 6)
   return {
     animationDuration: 300,
-    grid: { left: 8, right: 60, top: 8, bottom: 8, containLabel: true },
+    // 固定行高（34px/行）：模型数增减时条间距保持一致，不足整卡高度时底部自然留白
+    grid: { left: 8, right: 60, top: 8, containLabel: true, height: rows.length * 34 },
     tooltip: {
       trigger: 'axis',
       // 条形较细（9px）：悬浮时不再画整行阴影带，tooltip 移到光标右上方，不压住条形
@@ -325,14 +379,47 @@ const ocPctColor = (p: number) => (p >= 90 ? 'var(--error)' : p >= 80 ? 'var(--w
           <svg v-if="reqPath" viewBox="0 0 100 24" preserveAspectRatio="none" class="spk"><path :d="reqPath" fill="none" stroke="var(--accent)" stroke-width="1.8" vector-effect="non-scaling-stroke" /></svg>
         </div>
         <div class="kc">
-          <div class="lb"><span>今日 Token</span><span class="d" :class="tokDelta != null && tokDelta >= 0 ? 'up' : 'dn'">{{ fmtDelta(tokDelta) }}</span></div>
-          <div class="v">{{ formatNumber(t?.tokens ?? 0) }}</div>
-          <svg v-if="tokPath" viewBox="0 0 100 24" preserveAspectRatio="none" class="spk"><path :d="tokPath" fill="none" stroke="var(--success)" stroke-width="1.8" vector-effect="non-scaling-stroke" /></svg>
-        </div>
-        <div class="kc">
           <div class="lb"><span>成功率</span></div>
           <div class="v">{{ t && t.requests ? ((t.success_count / t.requests) * 100).toFixed(1) + '%' : '—' }}</div>
-          <div class="sub">{{ t && t.requests ? `${formatNumber(t.success_count)} / ${formatNumber(t.requests)} 成功` : '暂无数据' }}</div>
+          <!-- 成功/失败占比条：结构与 tokbar 一致（同高/圆角/2px 段隙），底边同样与 Go 卡 gbar 对齐 -->
+          <div class="tokpct mono">
+            <template v-if="succBreak.total > 0">
+              <span><i class="dot" style="background: var(--success)" />成功 {{ succBreak.okPct.toFixed(1) }}%</span>
+              <span><i class="dot" style="background: var(--error)" />失败 {{ succBreak.failPct.toFixed(1) }}%</span>
+            </template>
+            <span v-else>—</span>
+          </div>
+          <div class="tokbar" title="今日请求构成：成功 / 失败">
+            <i v-if="succBreak.okPct" :style="{ width: succBreak.okPct + '%', background: 'var(--success)' }" />
+            <i v-if="succBreak.failPct" :style="{ width: succBreak.failPct + '%', background: 'var(--error)' }" />
+          </div>
+          <div class="tokleg mono">
+            <template v-if="succBreak.total > 0">
+              <span><i class="dot" style="background: var(--success)" />成功 {{ formatNumber(succBreak.ok) }}</span>
+              <span><i class="dot" style="background: var(--error)" />失败 {{ formatNumber(succBreak.fail) }}</span>
+            </template>
+            <span v-else>暂无数据</span>
+          </div>
+        </div>
+        <!-- 今日 Token：TokNum 大数（点击切 缩写/精确值 + 悬浮明细）；占比条与 Go 卡 gbar 同高底边对齐 -->
+        <div class="kc">
+          <div class="lb"><span>今日 Token</span><span class="d" :class="tokDelta != null && tokDelta >= 0 ? 'up' : 'dn'">{{ fmtDelta(tokDelta) }}</span></div>
+          <TokNum class="v" :value="t?.tokens ?? 0" :detail="tokDetail" placement="bottom" />
+          <!-- 输入/输出/缓存占比条：段间留 2px 空隙作次级编码（CVD 兜底）；上行百分比、下行缩写绝对值，不随点击变化 -->
+          <div class="tokpct mono">
+            <template v-if="tokBreak.total > 0">
+              <span v-for="s in tokSegs" :key="s.label"><i class="dot" :style="{ background: s.color }" />{{ s.label }} {{ s.pct.toFixed(1) }}%</span>
+            </template>
+            <span v-else>—</span>
+          </div>
+          <div class="tokbar" title="今日 Token 构成：输入 / 输出 / 缓存">
+            <i v-if="tokBreak.inPct" :style="{ width: tokBreak.inPct + '%', background: 'var(--tok-in)' }" />
+            <i v-if="tokBreak.outPct" :style="{ width: tokBreak.outPct + '%', background: 'var(--tok-out)' }" />
+            <i v-if="tokBreak.cachePct" :style="{ width: tokBreak.cachePct + '%', background: 'var(--tok-cache)' }" />
+          </div>
+          <div class="tokleg mono">
+            <span v-for="s in tokSegs" :key="s.label"><i class="dot" :style="{ background: s.color }" />{{ s.label }} {{ formatNumber(s.num) }}</span>
+          </div>
         </div>
 
         <!-- Go 用量（第 4 卡）：账号 / 窗口 / 刷新 / 阈值 / 倒计时 全保留 -->
@@ -516,11 +603,53 @@ const ocPctColor = (p: number) => (p >= 90 ? 'var(--error)' : p >= 80 ? 'var(--w
   width: calc(100% + 12px);
   height: 24px;
 }
-.kc .sub {
-  margin: auto 0 0;
-  height: 24px;
-  font-size: 11.5px;
-  color: var(--text-faint);
+/* 成功率卡 / 今日 Token 卡：占比条与 Go 用量卡 gbar 同高（10px）、底边对齐；
+   上下两行读数固定（数值走文字色，色点携带系列身份） */
+/* 大数是 TokNum 组件：class="v" 套上 KPI 大数字号，字号/字重/字距经 CSS 继承
+   自然传入组件内数值 span，点击/悬浮/主题色效果全部组件自带，无需页面覆写 */
+.kc .tokpct,
+.kc .tokleg {
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.kc .tokpct {
+  /* 底部锚定：把 百分比+条+图例 整组压到卡底，条形位置与 Go 卡 gbar 一致；padding 保底间距 */
+  margin: auto 0 6px;
+  padding-top: 8px;
+}
+.kc .tokleg {
+  margin: 0 0 2px;
+}
+.kc .tokpct span,
+.kc .tokleg span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kc .tokpct .dot,
+.kc .tokleg .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.kc .tokbar {
+  display: flex;
+  gap: 2px;
+  height: 10px; /* 与 .gbar 同高 */
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  overflow: hidden;
+  margin: 0 0 8px; /* 下边距与 .gbar 一致，保证两卡条形底边对齐 */
+}
+.kc .tokbar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  min-width: 3px;
 }
 
 /* 2×2 矩阵 */
@@ -831,7 +960,7 @@ const ocPctColor = (p: number) => (p >= 90 ? 'var(--error)' : p >= 80 ? 'var(--w
 }
 
 /* ===== 响应式：窗口收窄时的降级顺序 =====
- * ≤1100px：KPI 四卡 → 2×2（Go 卡与成功率同行）
+ * ≤1100px：KPI 四卡 → 2×2（今日 Token 与 Go 卡同行，占比条仍与 gbar 对齐）
  * ≤900px ：明细双栏 → 单列堆叠（最近请求在上，模型在下）
  * ≤700px ：标题与描述允许换行；Go 卡百分比/窗口 tab 允许折行；请求行隐藏 Token 次要列
  * ≤520px ：KPI → 单列 */

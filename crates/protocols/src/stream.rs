@@ -158,7 +158,10 @@ impl StreamDecoder for OpenAiDecoder {
                 out.push(ChatEvent::Finish { reason: stop_from_openai(fr) });
             }
         }
-        if let Some(usage) = v.get("usage") {
+        // OpenAI 规范：未请求 include_usage 时每个 chunk 的 usage 为 null；
+        // 部分兼容端点（vLLM 等）末 chunk 前 usage 也可能为 null。null 不产生事件，
+        // 否则全零 Usage 会覆盖真实值（StreamCollector last-wins）且每 chunk 刷一行日志。
+        if let Some(usage) = v.get("usage").filter(|u| !u.is_null()) {
             // 常驻：记录上游流末原始 usage，与 anthropic 路径对照。
             // OpenAI 惯例 completion_tokens 含 reasoning（completion_tokens_details.reasoning_tokens 为其子集）。
             tracing::info!(target: "upstream_usage",

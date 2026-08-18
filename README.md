@@ -1,9 +1,26 @@
+<div align="center">
+
 # AIGateway
 
-一个支持**多协议双向转换**的本地 AI 网关桌面程序：任意客户端工具（Claude Code、OpenCode、Cursor、自写脚本…）用统一的 `gw-` 密钥和地址，经网关访问多个上游 AI 服务商，并在 **OpenAI ⇄ Anthropic** 之间双向转换（含流式）。
+**一个支持多协议双向转换的本地 AI 网关桌面程序**
 
-- **技术栈**：Tauri 2 + Rust（核心）｜ Vue 3 + Naive UI + Pinia + ECharts（前端）｜ SQLite
-- **平台**：Windows + macOS
+任意客户端工具（Claude Code、OpenCode、Cursor、自写脚本…）用统一的 `gw-` 密钥和地址，经网关访问多个上游 AI 服务商，并在 **OpenAI ⇄ Anthropic** 之间双向转换（含流式）。
+
+[能力](#能力) · [快速开始](#开发运行) · [客户端接入](#让客户端工具接入) · [English](README_EN.md)
+
+[![stars](https://img.shields.io/badge/⭐-如果这个项目对你有帮助，点亮一颗 Star-ffc83d?style=for-the-badge&logo=starship)](../../stargazers)
+
+</div>
+
+---
+
+## 预览
+
+| 总览仪表盘 | 请求日志 | 供应商 |
+|:---:|:---:|:---:|
+| ![总览仪表盘](01.jpg) | ![请求日志](02.jpg) | ![供应商](03.jpg) |
+
+> 双主题（亮/暗）切换，ECharts 图表，实时请求日志与用量/费用统计。
 
 ## 能力
 
@@ -16,6 +33,11 @@
 - 密钥池（AES-256-GCM 加密落盘，主密钥存系统密钥库）
 - 用量 / 费用统计（内置主流模型单价，可编辑）
 - 配置导入/导出（剥离密钥）
+
+## 技术栈
+
+- **Tauri 2 + Rust**（核心）｜ **Vue 3 + Naive UI + Pinia + ECharts**（前端）｜ **SQLite**
+- **平台**：Windows + macOS
 
 ## 开发运行
 
@@ -82,3 +104,15 @@ npm run build     # = tauri build：构建前端 + Rust release + 平台安装�
 - macOS：`dmg/*.dmg`、`mas?…`（需在 macOS 上构建）
 
 > macOS 包需在 macOS 主机上执行；当前环境只能产出 Windows 包。
+
+---
+
+<div align="center">
+
+### ⭐ 点亮 Star
+
+如果这个项目对你有帮助，欢迎点一枚 **Star** 支持一下 —— 你的 Star 是持续更新的动力！
+
+[![Star](https://img.shields.io/badge/⭐-Star_这个项目-ffc83d?style=for-the-badge&logo=starship)](../../stargazers)
+
+</div>

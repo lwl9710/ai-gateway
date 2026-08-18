@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, computed, h } from 'vue'
+import { onMounted, computed, h, ref } from 'vue'
 import {
   NInput, NSelect, NButton, NIcon, NPopconfirm, NPagination, NDataTable, NEmpty, NTag, useMessage,
   type DataTableColumns,
@@ -7,10 +7,11 @@ import {
 import { RefreshOutline, TrashOutline } from '@vicons/ionicons5'
 import { useLogsStore, useSettingsStore } from '../stores'
 import { useGuardedAction } from '../composables/useGuardedAction'
-import { formatTime, formatMs, formatNumber, formatUsd } from '../utils/format'
+import { formatTime, formatMs, formatUsdAgg } from '../utils/format'
 import PageHeader from '../components/PageHeader.vue'
 import SectionCard from '../components/SectionCard.vue'
 import StatusPill from '../components/StatusPill.vue'
+import TokNum from '../components/TokNum.vue'
 
 const store = useLogsStore()
 const settings = useSettingsStore()
@@ -20,6 +21,14 @@ const retention = computed(() => settings.data?.log_retention_days ?? 0)
 
 const loadPage = guard(() => Promise.all([store.load(), settings.load()]), { error: '加载失败' })
 onMounted(loadPage)
+
+// 手动刷新：本地日志接口几十毫秒即返回，loading 一闪而过旋转动画根本看不见；
+// 与 500ms 最短展示时长并跑，保证动画可感知（guard 顺带防重入）
+const refreshing = ref(false)
+const refresh = guard(
+  () => Promise.all([store.load(), new Promise((r) => setTimeout(r, 500))]),
+  { busy: refreshing, error: '刷新失败' },
+)
 
 const protoOptions = [
   { label: 'OpenAI', value: 'openai' },
@@ -43,26 +52,35 @@ async function copyErr(err: string | null) {
 }
 
 type LogRow = (typeof store.list)[number]
+
+// 单行合计（输入+输出+缓存写入+命中），供 Token 列渲染
+function tokOf(l: { prompt_tokens: number; completion_tokens: number; cache_creation_tokens?: number; cache_read_tokens?: number }): number {
+  return l.prompt_tokens + l.completion_tokens + (l.cache_creation_tokens ?? 0) + (l.cache_read_tokens ?? 0)
+}
+
+// Token 列：TokNum 组件渲染（点击切 缩写/精确值 + 悬浮明细 tooltip，缓存拆 写入/命中），
+// 逐行即逐组件实例，切换态天然独立
+function tokenCell(row: LogRow): ReturnType<typeof h> {
+  const total = tokOf(row)
+  if (!total) return h('span', { class: 'muted' }, '—')
+  return h(TokNum, {
+    value: total,
+    placement: 'left',
+    detail: {
+      input: row.prompt_tokens,
+      output: row.completion_tokens,
+      cacheWrite: row.cache_creation_tokens ?? 0,
+      cacheRead: row.cache_read_tokens ?? 0,
+    },
+  })
+}
+
 const columns: DataTableColumns<LogRow> = [
   {
     title: '时间',
     key: 'ts',
+    width: 180,
     render: (row) => h('span', { class: 'muted' }, formatTime(row.ts)),
-  },
-  {
-    title: '供应商',
-    key: 'provider',
-    minWidth: 200,
-    render: (row) =>
-      h('span', { class: 'prov' }, [
-        row.provider_name || '-',
-        row.provider_protocol ? h(StatusPill, { status: row.provider_protocol, domain: 'protocol' }) : null,
-      ]),
-  },
-  {
-    title: '模型',
-    key: 'model',
-    render: (row) => h('span', { class: 'muted' }, row.model || '-'),
   },
   {
     title: '入口协议',
@@ -85,6 +103,7 @@ const columns: DataTableColumns<LogRow> = [
   {
     title: '延迟',
     key: 'latency',
+    width: 76,
     align: 'right',
     render: (row) => h('span', { class: 'muted' }, formatMs(row.latency_ms)),
   },
@@ -92,17 +111,39 @@ const columns: DataTableColumns<LogRow> = [
     title: 'Token',
     key: 'tokens',
     align: 'right',
-    render: (row) => h('span', { class: 'muted' }, formatNumber(row.prompt_tokens + row.completion_tokens + (row.cache_creation_tokens ?? 0) + (row.cache_read_tokens ?? 0))),
+    width: 120,
+    render: (row) => tokenCell(row),
   },
   {
     title: '费用',
     key: 'cost',
+    width: 78,
     align: 'right',
-    render: (row) => formatUsd(row.cost_usd),
+    // 单条日志费用恒定百分位（两位小数），与聚合口径 formatUsdAgg 一致
+    render: (row) => formatUsdAgg(row.cost_usd),
+  },
+  {
+    // 定窄列：常见模型名（gpt-4o-mini / claude-sonnet-4 级别）放下即可，超长省略+悬浮看全名
+    title: '模型',
+    key: 'model',
+    width: 150,
+    render: (row) => h('span', { class: 'muted clip', title: row.model }, row.model || '-'),
+  },
+  {
+    // 定窄列：名称省略截断，协议 pill 不参与压缩；剩余宽度全部让给错误列
+    title: '供应商',
+    key: 'provider',
+    width: 180,
+    render: (row) =>
+      h('span', { class: 'prov' }, [
+        h('span', { class: 'prov-name', title: row.provider_name }, row.provider_name || '-'),
+        row.provider_protocol ? h(StatusPill, { status: row.provider_protocol, domain: 'protocol' }) : null,
+      ]),
   },
   {
     title: '错误',
     key: 'error',
+    minWidth: 200,
     render: (row) =>
       !row.success && row.error
         ? h(
@@ -154,7 +195,7 @@ const clearExpired = guard(() => store.clearExpired(), {
           </template>
           将删除所有请求日志，此操作不可恢复，确定继续？
         </NPopconfirm>
-        <NButton size="small" @click="store.load()">
+        <NButton size="small" :class="{ spin: refreshing }" :disabled="refreshing" @click="refresh">
           <template #icon><NIcon :component="RefreshOutline" /></template>刷新
         </NButton>
       </template>
@@ -193,7 +234,7 @@ const clearExpired = guard(() => store.clearExpired(), {
       <NDataTable
         class="tbl"
         flex-height
-        :loading="store.loading"
+        :loading="store.loading || refreshing"
         :columns="columns"
         :data="store.list"
         :row-key="(row) => row.id"
@@ -264,6 +305,19 @@ const clearExpired = guard(() => store.clearExpired(), {
   color: var(--text-faint);
   white-space: nowrap;
 }
+/* 刷新按钮加载中：图标持续旋转（与总览 Go 用量卡 refbtn 同款动效）+ 禁用防重入；
+   disabled 自带半透明会盖住动效，恢复全不透明（同 refbtn.spin 的处理） */
+.spin {
+  --n-opacity-disabled: 1;
+}
+.spin :deep(svg) {
+  animation: refspin 0.9s linear infinite;
+}
+@keyframes refspin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 /* 单元格内容由 NDataTable render 生成，需 :deep 穿透 scoped 边界 */
 :deep(.muted) {
   color: var(--text-muted);
@@ -272,6 +326,25 @@ const clearExpired = guard(() => store.clearExpired(), {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+}
+/* 名称 min-width:0 允许 flex 子项收缩到内容宽以下再省略；pill flex:none 恒保形 */
+:deep(.prov-name) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+:deep(.prov .pill) {
+  flex: none;
+}
+:deep(.clip) {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 :deep(.ok) {
   color: var(--success);
@@ -301,3 +374,4 @@ const clearExpired = guard(() => store.clearExpired(), {
   background: color-mix(in srgb, var(--error) 7%, transparent);
 }
 </style>
+

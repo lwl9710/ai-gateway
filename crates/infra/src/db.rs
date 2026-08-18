@@ -20,6 +20,11 @@ pub async fn init_db(path: &str, crypto: &Crypto) -> Result<SqlitePool> {
         .max_connections(5)
         .connect(&url)
         .await?;
+    // WAL：读写不互斥，多连接并发写小事务（usage_records 每请求一条）几乎不再碰锁。
+    // journal_mode 持久化在库文件里，设一次即可，重复执行也无害。
+    let _ = sqlx::query("PRAGMA journal_mode=WAL")
+        .execute(&pool)
+        .await?;
     schema(&pool).await?;
     if is_new {
         seed(&pool, crypto).await?;

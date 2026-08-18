@@ -201,6 +201,10 @@ function genLogs(n: number): LogEntry[] {
     }
     const promptT = randInt(120, 4200)
     const compT = success ? randInt(60, 2600) : randInt(0, 120)
+    // Anthropic prompt caching：claude 系列大部分输入走缓存（命中为主、少量写入）
+    const cached = prov.protocol === 'anthropic' ? randInt(Math.floor(promptT * 0.5), Math.floor(promptT * 2.4)) : 0
+    const cacheRead = success ? cached : 0
+    const cacheCreate = cacheRead > 0 && rand() > 0.6 ? randInt(80, Math.floor(promptT * 0.6)) : 0
     const p = pricing[model]
     logs.push({
       id: 'log-' + i,
@@ -212,8 +216,8 @@ function genLogs(n: number): LogEntry[] {
       protocol: pick(['openai', 'openai', 'openai', 'anthropic']),
       prompt_tokens: promptT,
       completion_tokens: compT,
-      cache_creation_tokens: 0,
-      cache_read_tokens: 0,
+      cache_creation_tokens: cacheCreate,
+      cache_read_tokens: cacheRead,
       cost_usd: round((promptT / 1000) * p.input + (compT / 1000) * p.output),
       latency_ms: success ? randInt(380, 3200) : randInt(5000, 30000),
       status,
@@ -316,10 +320,16 @@ function providerKeyDto(k: RawKey): ProviderKey {
   }
 }
 function gwKeyDto(k: RawGwKey): GatewayKey {
+  // 明细按演示比例拆分（输入 55% / 输出 20% / 缓存写入 15% / 命中 10%），仅预览模式使用
+  const t = k.usage.tokens
   return {
     id: k.id, name: k.name, prefix: k.key.slice(0, 7), enabled: k.enabled,
     created_at: Math.floor(k.createdAt / 1000),
-    requests: k.usage.requests, tokens: k.usage.tokens, cost_usd: k.usage.costUsd,
+    requests: k.usage.requests, tokens: t, cost_usd: k.usage.costUsd,
+    prompt_tokens: Math.round(t * 0.55),
+    completion_tokens: Math.round(t * 0.2),
+    cache_creation_tokens: Math.round(t * 0.15),
+    cache_read_tokens: t - Math.round(t * 0.55) - Math.round(t * 0.2) - Math.round(t * 0.15),
   }
 }
 function breakdown(by: (l: LogEntry) => string | null): BreakdownRow[] {
@@ -375,7 +385,15 @@ export async function usageTotals(): Promise<UsageTotals> {
   const req = rawGatewayKeys.reduce((s, k) => s + k.usage.requests, 0)
   const tok = rawGatewayKeys.reduce((s, k) => s + k.usage.tokens, 0)
   const cost = rawGatewayKeys.reduce((s, k) => s + k.usage.costUsd, 0)
-  return { requests: req, tokens: tok, cost_usd: cost, success_count: Math.floor(req * 0.97) }
+  // 明细按近似真实比例派生：输入约五成、输出约一成五、缓存（写入+命中）约三成五
+  const prompt = Math.round(tok * 0.51)
+  const completion = Math.round(tok * 0.14)
+  const cacheRead = Math.round(tok * 0.3)
+  return {
+    requests: req, tokens: tok, cost_usd: cost, success_count: Math.floor(req * 0.97),
+    prompt_tokens: prompt, completion_tokens: completion,
+    cache_creation_tokens: tok - prompt - completion - cacheRead, cache_read_tokens: cacheRead,
+  }
 }
 export async function usageDaily(days = 7): Promise<UsageDailyPoint[]> {
   return days > 7 ? usageTrend30 : usageTrend

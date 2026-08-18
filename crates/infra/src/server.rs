@@ -376,6 +376,7 @@ async fn forward(
                     model: Some(upstream_model.clone()),
                     protocol: client_format,
                     started,
+                    started_ts: epoch_secs(),
                     cooldown_on,
                 };
                 return commit_response(resp, upstream_protocol, client_format, stream, rc).await;
@@ -456,6 +457,7 @@ async fn forward(
         model: Some(requested_model.clone()),
         protocol: client_format,
         started,
+        started_ts: epoch_secs(),
         cooldown_on,
     };
     record_one(&rc_fail, false, last_status, &gateway_core::Usage::default(), stream, Some(err_msg)).await;
@@ -630,6 +632,9 @@ struct RecordCtx {
     model: Option<String>,
     protocol: Protocol,
     started: Instant,
+    // 请求到达时刻（Unix 秒）。落库 ts 用它而非 record_one 执行时刻，
+    // 否则跨 UTC 午夜的长流式请求会算进第二天。
+    started_ts: i64,
     // 是否启用密钥冷却（流式任务在中途失败时据此决定是否冷却，与非流式分支保持一致）
     cooldown_on: bool,
 }
@@ -644,6 +649,8 @@ async fn record_one(rc: &RecordCtx, success: bool, status: i64, usage: &gateway_
         .map(|p| gateway_core::compute_cost(&p, usage))
         .unwrap_or(0.0);
     let rec = UsageRecord {
+        // ts 用请求到达时刻（started_ts）：完成时刻会把跨 UTC 午夜的长流式请求记到第二天。
+        ts: rc.started_ts,
         gateway_key_id: rc.gk_id.clone(),
         provider_id: rc.provider_id.clone(),
         provider_name: rc.provider_name.clone(),
