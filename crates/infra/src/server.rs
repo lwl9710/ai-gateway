@@ -303,15 +303,34 @@ async fn forward(
                 continue;
             }
         };
+        // 加载该 provider 绑定的出站环境（无绑定/查询失败不阻断转发，仅降级为无环境）
+        let environment = match store::get_environment(&state.db, provider.environment_id.as_deref()).await {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(provider = %provider.name, error = %e, "读取环境失败，跳过");
+                None
+            }
+        };
         // 记录“最后实际尝试的上游”，用于全失败日志的 provider 归属与状态
         last_provider_id = Some(provider.id.clone());
         last_provider_name = Some(provider.name.clone());
         last_provider_protocol = Some(upstream_protocol.as_str().to_string());
 
-        let mut ir2 = ir.clone();
-        ir2.model = upstream_model.clone();
         let url = upstream_path(provider, upstream_protocol);
-        let upstream_req = build_request_by(upstream_protocol, &ir2);
+        // 同协议原样透传：客户端 body 只改写 model 别名为上游模型名，其余字段（含
+        // cache_control / metadata / user 等 IR 白名单之外的键）原样转发给上游，
+        // 不做 IR 往返——保住 prompt caching 标记等能力字段。跨协议仍走 IR 重建。
+        let upstream_req = if client_format == upstream_protocol {
+            let mut raw = req_value.clone();
+            if raw.is_object() {
+                raw["model"] = Value::String(upstream_model.clone());
+            }
+            raw
+        } else {
+            let mut ir2 = ir.clone();
+            ir2.model = upstream_model.clone();
+            build_request_by(upstream_protocol, &ir2)
+        };
         last_upstream_body = Some(upstream_req.clone());
 
         // 同候选重试：attempt 0 为首次发送，1..=retry_max 为重试。
@@ -339,6 +358,7 @@ async fn forward(
                 builder = builder.timeout(Duration::from_millis(provider.timeout_ms.max(1000) as u64));
             }
             let rb = apply_auth(builder, upstream_protocol, &secret);
+            let rb = apply_environment(rb, environment.as_ref(), &secret);
 
             let resp = match rb.send().await {
                 Ok(r) => r,
@@ -768,6 +788,56 @@ fn apply_auth(rb: reqwest::RequestBuilder, protocol: Protocol, secret: &str) -> 
         Protocol::Openai => rb.bearer_auth(secret),
         Protocol::Anthropic => rb.header("x-api-key", secret).header("anthropic-version", "2023-06-01"),
     }
+}
+
+/// 环境头保护名单：鉴权/传输层关键头，环境配置命中即跳过。
+/// reqwest 0.12 的 RequestBuilder::header() 是 append 语义（HeaderMap::append），
+/// 同名头会重复发送（如两个 x-api-key）直接损坏请求；若上游实现改为 insert
+/// 语义则会覆盖真实密钥。两种情况都必须拦截，此处为权威过滤点（UI 校验仅是提示）。
+const PROTECTED_HEADER_NAMES: &[&str] = &[
+    "content-type",
+    "content-length",
+    "authorization",
+    "x-api-key",
+    "anthropic-version",
+    "host",
+    "cookie",
+    "connection",
+    "transfer-encoding",
+    "accept-encoding",
+];
+
+/// 应用环境请求头。在 apply_auth 之后、send() 之前调用。
+/// 保护名单（大小写不敏感）命中跳过并 warn；非法头名/值（DB 被手工改坏等）静默跳过。
+/// 头值中的 `{key}` 占位符替换为当次选中的供应商密钥（密钥池轮换时每次尝试各自代入）。
+fn apply_environment(
+    rb: reqwest::RequestBuilder,
+    env: Option<&crate::models::EnvironmentRow>,
+    secret: &str,
+) -> reqwest::RequestBuilder {
+    use std::collections::BTreeMap;
+    let Some(env) = env else { return rb };
+    let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&env.headers) else {
+        tracing::warn!(environment = %env.name, "环境 headers 非合法 JSON，跳过");
+        return rb;
+    };
+    let mut rb = rb;
+    for (name, value) in map {
+        if PROTECTED_HEADER_NAMES.iter().any(|p| p.eq_ignore_ascii_case(name.trim())) {
+            tracing::warn!(environment = %env.name, header = %name, "环境头命中保护名单，跳过");
+            continue;
+        }
+        let value = value.replace("{key}", secret);
+        if let (Ok(hn), Ok(hv)) = (
+            reqwest::header::HeaderName::from_bytes(name.trim().as_bytes()),
+            reqwest::header::HeaderValue::from_str(&value),
+        ) {
+            rb = rb.header(hn, hv);
+        } else {
+            tracing::warn!(environment = %env.name, header = %name, "环境头名/值非法，跳过");
+        }
+    }
+    rb
 }
 
 fn parse_request_by(protocol: Protocol, v: &Value) -> anyhow::Result<gateway_core::ChatRequest> {

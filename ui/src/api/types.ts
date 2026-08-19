@@ -13,6 +13,19 @@ export interface Provider {
   cooldown_until: number | null
   weight: number
   timeout_ms: number
+  /** 出站请求头环境引用（null = 不套用环境） */
+  environment_id: string | null
+  /** 环境名（卡片展示用；未挂载为 null） */
+  environment_name: string | null
+}
+/** 出站请求头环境：命名的自定义 HTTP 头集合，按供应商套用 */
+export interface Environment {
+  id: string
+  name: string
+  headers: Record<string, string>
+  created_at: number
+  /** 引用该环境的供应商数 */
+  usage_count: number
 }
 export interface ProviderKey {
   id: string

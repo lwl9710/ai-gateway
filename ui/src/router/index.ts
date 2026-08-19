@@ -88,6 +88,18 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/environments',
+    name: 'environments',
+    component: () => import('../views/Environments.vue'),
+    meta: {
+      title: '环境管理',
+      icon: 'HardwareChipOutline',
+      section: 'config',
+      order: 4,
+      description: '出站请求头环境（User-Agent / 厂商头）',
+    },
+  },
+  {
     path: '/settings',
     name: 'settings',
     component: () => import('../views/Settings.vue'),

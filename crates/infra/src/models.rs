@@ -1,5 +1,7 @@
 //! 数据库行模型与前端 DTO。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
@@ -12,6 +14,8 @@ pub struct ProviderRow {
     pub enabled: bool,
     pub weight: i64,
     pub timeout_ms: i64,
+    /// 出站请求头环境引用（NULL = 不套用环境）。
+    pub environment_id: Option<String>,
     pub created_at: i64,
 }
 
@@ -64,6 +68,39 @@ pub struct ProviderDto {
     pub cooldown_until: Option<i64>,
     pub weight: i64,
     pub timeout_ms: i64,
+    pub environment_id: Option<String>,
+    /// 环境名（LEFT JOIN 取得，未挂载为 None），卡片展示用。
+    pub environment_name: Option<String>,
+}
+
+/// 环境数据库行（headers 为 JSON 对象字符串，后端内部使用）。
+#[derive(Debug, FromRow)]
+pub struct EnvironmentRow {
+    pub id: String,
+    pub name: String,
+    pub headers: String,
+    pub created_at: i64,
+}
+
+/// 环境前端视图：headers 已解析为 map，附引用计数。
+/// 不用 FromRow（usage_count 来自标量子查询，headers 需反序列化，手工构建）。
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentDto {
+    pub id: String,
+    pub name: String,
+    pub headers: BTreeMap<String, String>,
+    pub created_at: i64,
+    /// 引用该环境的供应商数（含停用，供删除前参考）。
+    pub usage_count: i64,
+}
+
+/// 环境导出项（配置快照；headers 直接以 map 形态序列化）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvironmentExport {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Debug, FromRow)]
@@ -284,6 +321,9 @@ pub struct ProviderExport {
     pub enabled: bool,
     pub weight: i64,
     pub timeout_ms: i64,
+    /// 出站环境引用（导出文件无此字段时取 None）。
+    #[serde(default)]
+    pub environment_id: Option<String>,
 }
 
 /// 配置快照（导入/导出；不含任何密钥）。
@@ -297,6 +337,9 @@ pub struct ConfigSnapshot {
     /// 订阅账号导出项（剥离 auth_cookie；旧导出文件无此字段时取空，向后兼容）。
     #[serde(default)]
     pub oc_accounts: Vec<OcAccountExport>,
+    /// 环境导出项（导出文件无此字段时取空）。
+    #[serde(default)]
+    pub environments: Vec<EnvironmentExport>,
 }
 
 /// 路由目标输入（前端创建/编辑路由时传入）。

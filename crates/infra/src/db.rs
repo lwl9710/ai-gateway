@@ -48,6 +48,26 @@ async fn schema(db: &SqlitePool) -> Result<()> {
     .execute(db)
     .await?;
 
+    // providers.environment_id（环境管理新增；列已存在则忽略错误）。
+    // 必须放在 providers 的 CREATE TABLE IF NOT EXISTS 之后：全新安装时先建表再加列，
+    // 顺序颠倒会导致 ALTER 静默失败、表永久缺列。
+    let _ = sqlx::query("ALTER TABLE providers ADD COLUMN environment_id TEXT")
+        .execute(db)
+        .await;
+
+    // 环境：命名的自定义出站请求头集合（用户自建，无内置预设）。
+    // headers 为 JSON 对象字符串。
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS environments (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            headers TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )",
+    )
+    .execute(db)
+    .await?;
+
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS provider_keys (
             id TEXT PRIMARY KEY,

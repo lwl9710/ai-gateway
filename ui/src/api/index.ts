@@ -6,6 +6,7 @@ import type {
   Provider,
   ProviderKey,
   GatewayKey,
+  Environment,
   RouteRule,
   LogPage,
   LogFilesInfo,
@@ -45,8 +46,10 @@ export function disableProviderKey(id: string): Promise<void> {
 export function enableProviderKey(id: string): Promise<void> {
   return isTauri ? call('enable_provider_key', { keyId: id }) : mock.enableProviderKey(id)
 }
-export function createProvider(name: string, protocol: string, baseUrl: string): Promise<void> {
-  return isTauri ? call('create_provider', { name, protocol, baseUrl }) : mock.createProvider(name, protocol, baseUrl)
+export function createProvider(name: string, protocol: string, baseUrl: string, environmentId: string | null): Promise<void> {
+  return isTauri
+    ? call('create_provider', { name, protocol, baseUrl, environmentId })
+    : mock.createProvider(name, protocol, baseUrl, environmentId)
 }
 export function updateProvider(
   id: string,
@@ -55,16 +58,31 @@ export function updateProvider(
   baseUrl: string,
   weight: number,
   timeoutMs: number,
+  environmentId: string | null,
 ): Promise<void> {
   return isTauri
-    ? call('update_provider', { id, name, protocol, baseUrl, weight, timeoutMs })
-    : mock.updateProvider(id, name, protocol, baseUrl, weight, timeoutMs)
+    ? call('update_provider', { id, name, protocol, baseUrl, weight, timeoutMs, environmentId })
+    : mock.updateProvider(id, name, protocol, baseUrl, weight, timeoutMs, environmentId)
 }
 export function setProviderEnabled(id: string, enabled: boolean): Promise<void> {
   return isTauri ? call('set_provider_enabled', { id, enabled }) : mock.setProviderEnabled(id, enabled)
 }
 export function deleteProvider(id: string): Promise<void> {
   return isTauri ? call('delete_provider', { id }) : mock.deleteProvider(id)
+}
+
+// ===== 环境 =====
+export function listEnvironments(): Promise<Environment[]> {
+  return isTauri ? call<Environment[]>('list_environments') : mock.listEnvironments()
+}
+export function createEnvironment(name: string, headers: Record<string, string>): Promise<string> {
+  return isTauri ? call<string>('create_environment', { name, headers }) : mock.createEnvironment(name, headers)
+}
+export function updateEnvironment(id: string, name: string, headers: Record<string, string>): Promise<void> {
+  return isTauri ? call('update_environment', { id, name, headers }) : mock.updateEnvironment(id, name, headers)
+}
+export function deleteEnvironment(id: string): Promise<void> {
+  return isTauri ? call('delete_environment', { id }) : mock.deleteEnvironment(id)
 }
 
 // ===== 网关密钥 =====

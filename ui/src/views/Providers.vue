@@ -5,7 +5,7 @@ import {
   NModal, NInput, NSelect, NInputNumber, NFormItem, NPopconfirm, NTag, useMessage,
 } from 'naive-ui'
 import { AddOutline, LockClosedOutline, CreateOutline, TrashOutline, BanOutline, PowerOutline } from '@vicons/ionicons5'
-import { useProvidersStore } from '../stores'
+import { useProvidersStore, useEnvironmentsStore } from '../stores'
 import { isTauri, type Provider, type ProviderKey, listProviderKeys, addProviderKey, deleteProviderKey, disableProviderKey, enableProviderKey } from '../api'
 import { useCountdown } from '../composables/useNow'
 import { useGuardedAction } from '../composables/useGuardedAction'
@@ -16,26 +16,28 @@ import KeyPoolBar from '../components/KeyPoolBar.vue'
 import FormModal from '../components/FormModal.vue'
 
 const store = useProvidersStore()
+const environments = useEnvironmentsStore()
 const message = useMessage()
 const { guard } = useGuardedAction()
 const cd = useCountdown() // 冷却倒计时：随全局秒级 tick 自刷新
 
-const loadPage = guard(() => store.load(), { error: '加载失败' })
+const loadPage = guard(() => Promise.all([store.load(), environments.load()]), { error: '加载失败' })
 onMounted(loadPage)
 
 const protoOptions = [
   { label: 'OpenAI 格式', value: 'openai' },
   { label: 'Anthropic 格式', value: 'anthropic' },
 ]
+const environmentOptions = computed(() => environments.list.map((f) => ({ label: f.name, value: f.id })))
 
 // ===== 添加 / 编辑供应商 =====
-interface ProviderForm { id: string; name: string; protocol: string; base_url: string; weight: number; timeout_ms: number }
+interface ProviderForm { id: string; name: string; protocol: string; base_url: string; weight: number; timeout_ms: number; environment_id: string | null }
 const { show, editing, form, saving, openAdd, openEdit, save } = useEntityDialog<Provider, ProviderForm>({
-  blank: () => ({ id: '', name: '', protocol: 'openai', base_url: '', weight: 1, timeout_ms: 0 }),
-  fill: (p) => ({ id: p.id, name: p.name, protocol: p.protocol, base_url: p.base_url, weight: p.weight, timeout_ms: p.timeout_ms }),
+  blank: () => ({ id: '', name: '', protocol: 'openai', base_url: '', weight: 1, timeout_ms: 0, environment_id: null }),
+  fill: (p) => ({ id: p.id, name: p.name, protocol: p.protocol, base_url: p.base_url, weight: p.weight, timeout_ms: p.timeout_ms, environment_id: p.environment_id }),
   validate: (f) => (!f.name.trim() || !f.base_url.trim() ? '请填写名称与 BaseURL' : null),
-  create: (f) => store.create(f.name.trim(), f.protocol, f.base_url.trim()),
-  update: (id, f) => store.update(id, f.name.trim(), f.protocol, f.base_url.trim(), f.weight, f.timeout_ms),
+  create: (f) => store.create(f.name.trim(), f.protocol, f.base_url.trim(), f.environment_id),
+  update: (id, f) => store.update(id, f.name.trim(), f.protocol, f.base_url.trim(), f.weight, f.timeout_ms, f.environment_id),
   successText: { create: '已添加，记得「设置密钥」', update: '供应商已更新' },
 })
 // 超时 = 0 表示不限超时（后端不设 per-request timeout）
@@ -116,6 +118,9 @@ const enableKey = guard((id: string) => enableProviderKey(id), { success: '密�
           </div>
 
           <div class="url mono">{{ p.base_url }}</div>
+          <div v-if="p.environment_name" class="env-line">
+            <NTag size="small" :bordered="false" type="info">环境 · {{ p.environment_name }}</NTag>
+          </div>
 
           <div class="keypool">
             <KeyPoolBar :active="p.active_keys" :cooldown="p.cooldown_keys" :disabled="p.disabled_keys" :height="9" />
@@ -160,6 +165,14 @@ const enableKey = guard((id: string) => enableProviderKey(id), { success: '密�
       <NFormItem label="名称"><NInput v-model:value="form.name" placeholder="如 OpenAI / Anthropic / DeepSeek" /></NFormItem>
       <NFormItem label="协议"><NSelect v-model:value="form.protocol" :options="protoOptions" /></NFormItem>
       <NFormItem label="BaseURL"><NInput v-model:value="form.base_url" placeholder="OpenAI: https://api.openai.com/v1" /></NFormItem>
+      <NFormItem label="环境">
+        <NSelect
+          v-model:value="form.environment_id"
+          :options="environmentOptions"
+          clearable
+          placeholder="不使用环境"
+        />
+      </NFormItem>
       <template v-if="editing">
         <NFormItem label="权重"><NInputNumber v-model:value="form.weight" :min="0" /></NFormItem>
         <NFormItem label="超时">
@@ -263,6 +276,9 @@ const enableKey = guard((id: string) => enableProviderKey(id), { success: '密�
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.env-line {
+  margin-top: -4px;
 }
 .keypool {
   display: flex;

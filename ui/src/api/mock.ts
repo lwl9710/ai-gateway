@@ -5,6 +5,7 @@ import type {
   Provider,
   ProviderKey,
   GatewayKey,
+  Environment,
   RouteRule,
   LogEntry,
   LogPage,
@@ -52,6 +53,7 @@ interface RawProvider {
   keys: RawKey[]
   timeoutMs: number
   weight: number
+  environmentId?: string
 }
 const rawProviders: RawProvider[] = [
   {
@@ -67,6 +69,7 @@ const rawProviders: RawProvider[] = [
     ],
     timeoutMs: 60000,
     weight: 5,
+    environmentId: 'env-openai-cli',
   },
   {
     id: 'p-anthropic',
@@ -80,6 +83,7 @@ const rawProviders: RawProvider[] = [
     ],
     timeoutMs: 60000,
     weight: 4,
+    environmentId: 'env-claude-cli',
   },
   {
     id: 'p-deepseek',
@@ -100,6 +104,45 @@ const rawProviders: RawProvider[] = [
     keys: [{ id: 'k7', label: '企业部署', masked: '***E7R9', status: 'disabled', usageCount: 0, createdAt: 1717000000 }],
     timeoutMs: 60000,
     weight: 3,
+  },
+]
+
+interface RawEnvironment {
+  id: string
+  name: string
+  headers: Record<string, string>
+  createdAt: number
+}
+const rawEnvironments: RawEnvironment[] = [
+  {
+    id: 'env-claude-cli',
+    name: 'Claude Code CLI',
+    headers: {
+      'User-Agent': 'claude-cli/2.1.0 (external, cli)',
+      'x-stainless-lang': 'js',
+      'x-stainless-runtime': 'node',
+      'anthropic-beta': 'claude-code-20250219',
+    },
+    createdAt: 1718300000,
+  },
+  {
+    id: 'env-openai-cli',
+    name: 'Codex CLI',
+    headers: {
+      'User-Agent': 'codex_cli_rs/0.42.0',
+      'originator': 'codex_cli_rs',
+      'OpenAI-Beta': 'responses=experimental',
+    },
+    createdAt: 1718300100,
+  },
+  {
+    id: 'env-browser',
+    name: 'Chrome 浏览器',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    },
+    createdAt: 1718300200,
   },
 ]
 
@@ -306,6 +349,19 @@ function providerDto(p: RawProvider): Provider {
     cooldown_until: cool.length ? Math.min(...cool) : null,
     weight: p.weight,
     timeout_ms: p.timeoutMs,
+    environment_id: p.environmentId ?? null,
+    environment_name: p.environmentId
+      ? rawEnvironments.find((f) => f.id === p.environmentId)?.name ?? null
+      : null,
+  }
+}
+function environmentDto(f: RawEnvironment): Environment {
+  return {
+    id: f.id,
+    name: f.name,
+    headers: { ...f.headers },
+    created_at: f.createdAt,
+    usage_count: rawProviders.filter((p) => p.environmentId === f.id).length,
   }
 }
 function providerKeyDto(k: RawKey): ProviderKey {
@@ -481,6 +537,15 @@ export const createProvider = noop
 export const updateProvider = noop
 export const setProviderEnabled = noop
 export const deleteProvider = noop
+// 环境 mock：读走真实数据（含 usage_count），写操作在预览模式下为空实现
+export async function listEnvironments(): Promise<Environment[]> {
+  return rawEnvironments.map(environmentDto)
+}
+export async function createEnvironment(_name: string, _headers: Record<string, string>): Promise<string> {
+  return 'env-mock' + Math.random().toString(36).slice(2, 10)
+}
+export const updateEnvironment = noop
+export const deleteEnvironment = noop
 export const createRoute = noop
 export const updateRoute = noop
 export const deleteRoute = noop

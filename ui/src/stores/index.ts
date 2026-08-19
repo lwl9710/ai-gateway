@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import * as api from '../api'
-import type { Provider, GatewayKey, RouteRule, LogEntry, UsageTotals, UsageDailyPoint, BreakdownRow, Settings, OcAccount, OcUsageResult } from '../api'
+import type { Provider, GatewayKey, Environment, RouteRule, LogEntry, UsageTotals, UsageDailyPoint, BreakdownRow, Settings, OcAccount, OcUsageResult } from '../api'
 
 export const useProvidersStore = defineStore('providers', () => {
   const list = ref<Provider[]>([])
@@ -18,8 +18,8 @@ export const useProvidersStore = defineStore('providers', () => {
     await api.reactivateKeys(id)
     await load()
   }
-  async function create(name: string, protocol: string, baseUrl: string) {
-    await api.createProvider(name, protocol, baseUrl)
+  async function create(name: string, protocol: string, baseUrl: string, environmentId: string | null) {
+    await api.createProvider(name, protocol, baseUrl, environmentId)
     await load()
   }
   async function update(
@@ -29,8 +29,9 @@ export const useProvidersStore = defineStore('providers', () => {
     baseUrl: string,
     weight: number,
     timeoutMs: number,
+    environmentId: string | null,
   ) {
-    await api.updateProvider(id, name, protocol, baseUrl, weight, timeoutMs)
+    await api.updateProvider(id, name, protocol, baseUrl, weight, timeoutMs, environmentId)
     await load()
   }
   async function setEnabled(id: string, enabled: boolean) {
@@ -42,6 +43,32 @@ export const useProvidersStore = defineStore('providers', () => {
     await load()
   }
   return { list, loading, load, reactivate, create, update, setEnabled, remove }
+})
+
+export const useEnvironmentsStore = defineStore('environments', () => {
+  const list = ref<Environment[]>([])
+  const loading = ref(false)
+  async function load() {
+    loading.value = true
+    try {
+      list.value = await api.listEnvironments()
+    } finally {
+      loading.value = false
+    }
+  }
+  async function create(name: string, headers: Record<string, string>) {
+    await api.createEnvironment(name, headers)
+    await load()
+  }
+  async function update(id: string, name: string, headers: Record<string, string>) {
+    await api.updateEnvironment(id, name, headers)
+    await load()
+  }
+  async function remove(id: string) {
+    await api.deleteEnvironment(id)
+    await load()
+  }
+  return { list, loading, load, create, update, remove }
 })
 
 export const useGatewayKeysStore = defineStore('gatewayKeys', () => {

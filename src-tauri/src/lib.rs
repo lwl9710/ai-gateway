@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -11,7 +12,7 @@ use tokio::sync::watch;
 
 use gateway_infra::{
     crypto::Crypto, db,
-    models::{BreakdownRow, ConfigSnapshot, GatewayKeyDto, ListLogsQuery, LogPage, OcAccountDto, OcUsageResult, ProviderDto, ProviderKeyDto, RouteRuleDto, RouteTargetInput, SettingsRow, UsageDailyPoint, UsageTotals},
+    models::{BreakdownRow, ConfigSnapshot, EnvironmentDto, GatewayKeyDto, ListLogsQuery, LogPage, OcAccountDto, OcUsageResult, ProviderDto, ProviderKeyDto, RouteRuleDto, RouteTargetInput, SettingsRow, UsageDailyPoint, UsageTotals},
     oc_usage, serve_gateway, server::{probe_health, AppState}, store,
 };
 
@@ -239,8 +240,9 @@ async fn create_provider(
     name: String,
     protocol: String,
     base_url: String,
+    environment_id: Option<String>,
 ) -> CmdResult<String> {
-    store::create_provider(&state.db, &name, &protocol, &base_url)
+    store::create_provider(&state.db, &name, &protocol, &base_url, environment_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -253,8 +255,9 @@ async fn update_provider(
     base_url: String,
     weight: i64,
     timeout_ms: i64,
+    environment_id: Option<String>,
 ) -> CmdResult<()> {
-    store::update_provider(&state.db, &id, &name, &protocol, &base_url, weight, timeout_ms)
+    store::update_provider(&state.db, &id, &name, &protocol, &base_url, weight, timeout_ms, environment_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -265,6 +268,36 @@ async fn set_provider_enabled(state: tauri::State<'_, Arc<AppState>>, id: String
 #[tauri::command]
 async fn delete_provider(state: tauri::State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
     store::delete_provider(&state.db, &id).await.map_err(|e| e.to_string())
+}
+// ===== 环境管理 =====
+#[tauri::command]
+async fn list_environments(state: tauri::State<'_, Arc<AppState>>) -> CmdResult<Vec<EnvironmentDto>> {
+    store::list_environments(&state.db).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn create_environment(
+    state: tauri::State<'_, Arc<AppState>>,
+    name: String,
+    headers: BTreeMap<String, String>,
+) -> CmdResult<String> {
+    store::create_environment(&state.db, &name, &headers)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn update_environment(
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+    name: String,
+    headers: BTreeMap<String, String>,
+) -> CmdResult<()> {
+    store::update_environment(&state.db, &id, &name, &headers)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn delete_environment(state: tauri::State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
+    store::delete_environment(&state.db, &id).await.map_err(|e| e.to_string())
 }
 #[tauri::command]
 async fn create_route(
@@ -590,6 +623,7 @@ pub fn run() {
             reactivate_provider_keys, list_provider_keys, add_provider_key, delete_provider_key, disable_provider_key, enable_provider_key, list_routes, list_logs, clear_logs, clear_expired_logs, get_settings, update_settings,
             export_config, import_config,
             create_provider, update_provider, set_provider_enabled, delete_provider,
+            list_environments, create_environment, update_environment, delete_environment,
             create_route, update_route, delete_route,
             list_log_files, clear_log_files,
             data_files_info, open_dir, reveal_path, backup_db, vacuum_db, reset_all_data,

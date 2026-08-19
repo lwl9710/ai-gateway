@@ -23,3 +23,7 @@ tokio-stream = "0.1"
 http = "1"
 httpdate = "1"
 anyhow = "1"
+
+[dev-dependencies]
+# 集成测试的 mock 上游用 axum::Json 回包
+axum = { version = "0.7", features = ["json"] }

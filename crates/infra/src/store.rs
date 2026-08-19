@@ -1,5 +1,7 @@
 //! 数据访问：供应商列表、网关密钥校验、选取上游 provider+key。
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use regex::Regex;
 use sqlx::SqlitePool;
@@ -11,6 +13,7 @@ pub async fn list_providers(db: &SqlitePool) -> Result<Vec<ProviderDto>> {
     let now = epoch_secs();
     let dtos = sqlx::query_as::<_, ProviderDto>(
         "SELECT p.id, p.name, p.protocol, p.base_url, p.enabled, p.weight, p.timeout_ms,
+                p.environment_id, f.name AS environment_name,
                 SUM(CASE WHEN k.status='active'
                        OR (k.status='cooldown' AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?))
                       THEN 1 ELSE 0 END) AS active_keys,
@@ -19,6 +22,7 @@ pub async fn list_providers(db: &SqlitePool) -> Result<Vec<ProviderDto>> {
                 MIN(CASE WHEN k.status='cooldown' AND k.cooldown_until > ? THEN k.cooldown_until END) AS cooldown_until
          FROM providers p
          LEFT JOIN provider_keys k ON k.provider_id = p.id
+         LEFT JOIN environments f ON f.id = p.environment_id
          GROUP BY p.id
          ORDER BY p.weight DESC, p.name",
     )
@@ -681,7 +685,7 @@ pub async fn vacuum_db(db: &SqlitePool) -> Result<()> {
 /// 保留网络设置(settings)与主密钥文件(master.key)，避免重置后端口丢失连不上。
 pub async fn reset_all_data(db: &SqlitePool) -> Result<()> {
     let mut tx = db.begin().await?;
-    for t in ["providers", "provider_keys", "route_rules", "route_targets", "gateway_keys", "usage_records", "model_pricing", "oc_accounts"] {
+    for t in ["providers", "provider_keys", "route_rules", "route_targets", "gateway_keys", "usage_records", "model_pricing", "oc_accounts", "environments"] {
         sqlx::query(&format!("DELETE FROM {t}")).execute(&mut *tx).await?;
     }
     tx.commit().await?;
@@ -725,7 +729,7 @@ pub async fn usage_by_provider(db: &SqlitePool) -> Result<Vec<BreakdownRow>> {
 
 pub async fn export_config(db: &SqlitePool) -> Result<ConfigSnapshot> {
     let providers = sqlx::query_as::<_, ProviderExport>(
-        "SELECT id, name, protocol, base_url, enabled, weight, timeout_ms FROM providers ORDER BY weight DESC",
+        "SELECT id, name, protocol, base_url, enabled, weight, timeout_ms, environment_id FROM providers ORDER BY weight DESC",
     )
     .fetch_all(db)
     .await?;
@@ -742,17 +746,44 @@ pub async fn export_config(db: &SqlitePool) -> Result<ConfigSnapshot> {
     )
     .fetch_all(db)
     .await?;
-    Ok(ConfigSnapshot { version: 1, providers, routes, settings, pricing, oc_accounts })
+    // 环境导出：headers 反序列化为 map 形态（快照里可读性更好）
+    let environments = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT id, name, headers FROM environments ORDER BY name",
+    )
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(|(id, name, headers)| EnvironmentExport {
+        id,
+        name,
+        headers: serde_json::from_str(&headers).unwrap_or_default(),
+    })
+    .collect();
+    Ok(ConfigSnapshot { version: 1, providers, routes, settings, pricing, oc_accounts, environments })
 }
 
 pub async fn import_config(db: &SqlitePool, crypto: &Crypto, snap: &ConfigSnapshot) -> Result<()> {
     let now = epoch_secs();
+    // 先导环境再导 providers：providers.environment_id 引用先落库才不悬空
+    for f in &snap.environments {
+        let headers_json = serde_json::to_string(&f.headers)?;
+        sqlx::query(
+            "INSERT INTO environments (id,name,headers,created_at) VALUES (?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name,headers=excluded.headers",
+        )
+        .bind(&f.id)
+        .bind(&f.name)
+        .bind(&headers_json)
+        .bind(now)
+        .execute(db)
+        .await?;
+    }
     for p in &snap.providers {
         sqlx::query(
-            "INSERT INTO providers (id,name,protocol,base_url,enabled,weight,timeout_ms,created_at)
-             VALUES (?,?,?,?,?,?,?,?)
+            "INSERT INTO providers (id,name,protocol,base_url,enabled,weight,timeout_ms,environment_id,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?)
              ON CONFLICT(id) DO UPDATE SET name=excluded.name,protocol=excluded.protocol,
-             base_url=excluded.base_url,enabled=excluded.enabled,weight=excluded.weight,timeout_ms=excluded.timeout_ms",
+             base_url=excluded.base_url,enabled=excluded.enabled,weight=excluded.weight,timeout_ms=excluded.timeout_ms,environment_id=excluded.environment_id",
         )
         .bind(&p.id)
         .bind(&p.name)
@@ -761,6 +792,7 @@ pub async fn import_config(db: &SqlitePool, crypto: &Crypto, snap: &ConfigSnapsh
         .bind(p.enabled)
         .bind(p.weight)
         .bind(p.timeout_ms)
+        .bind(&p.environment_id)
         .bind(now)
         .execute(db)
         .await?;
@@ -861,16 +893,17 @@ pub async fn import_config(db: &SqlitePool, crypto: &Crypto, snap: &ConfigSnapsh
 
 // ===== 供应商 CRUD =====
 
-pub async fn create_provider(db: &SqlitePool, name: &str, protocol: &str, base_url: &str) -> Result<String> {
+pub async fn create_provider(db: &SqlitePool, name: &str, protocol: &str, base_url: &str, environment_id: Option<&str>) -> Result<String> {
     let id = format!("p-{}", epoch_nanos());
     sqlx::query(
-        "INSERT INTO providers (id,name,protocol,base_url,enabled,weight,timeout_ms,created_at)
-         VALUES (?,?,?,?,1,1,0,?)",
+        "INSERT INTO providers (id,name,protocol,base_url,enabled,weight,timeout_ms,environment_id,created_at)
+         VALUES (?,?,?,?,1,1,0,?,?)",
     )
     .bind(&id)
     .bind(name)
     .bind(protocol)
     .bind(base_url)
+    .bind(environment_id)
     .bind(epoch_secs())
     .execute(db)
     .await?;
@@ -885,15 +918,18 @@ pub async fn update_provider(
     base_url: &str,
     weight: i64,
     timeout_ms: i64,
+    environment_id: Option<&str>,
 ) -> Result<()> {
+    // environment_id 为 None 时置 NULL = 清除环境绑定
     sqlx::query(
-        "UPDATE providers SET name=?, protocol=?, base_url=?, weight=?, timeout_ms=? WHERE id=?",
+        "UPDATE providers SET name=?, protocol=?, base_url=?, weight=?, timeout_ms=?, environment_id=? WHERE id=?",
     )
     .bind(name)
     .bind(protocol)
     .bind(base_url)
     .bind(weight)
     .bind(timeout_ms)
+    .bind(environment_id)
     .bind(id)
     .execute(db)
     .await?;
@@ -914,6 +950,93 @@ pub async fn delete_provider(db: &SqlitePool, id: &str) -> Result<()> {
         .bind(id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+// ===== 环境管理 =====
+
+/// 前端用：所有环境（含被多少供应商引用）。
+pub async fn list_environments(db: &SqlitePool) -> Result<Vec<EnvironmentDto>> {
+    let rows = sqlx::query_as::<_, (String, String, String, i64, i64)>(
+        "SELECT f.id, f.name, f.headers, f.created_at,
+                (SELECT COUNT(*) FROM providers p WHERE p.environment_id = f.id) AS usage_count
+         FROM environments f ORDER BY f.name",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, headers, created_at, usage_count)| EnvironmentDto {
+            id,
+            name,
+            // DB 中 headers 为 JSON 对象字符串；异常时回退空 map（不应发生）
+            headers: serde_json::from_str(&headers).unwrap_or_default(),
+            created_at,
+            usage_count,
+        })
+        .collect())
+}
+
+/// 按 id 取环境行（网关按候选 provider 加载；id 为 None 直接返回 None 短路）。
+pub async fn get_environment(db: &SqlitePool, id: Option<&str>) -> Result<Option<EnvironmentRow>> {
+    let Some(id) = id else { return Ok(None) };
+    let row = sqlx::query_as::<_, EnvironmentRow>(
+        "SELECT id, name, headers, created_at FROM environments WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row)
+}
+
+pub async fn create_environment(
+    db: &SqlitePool,
+    name: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<String> {
+    let id = format!("env-{}", epoch_nanos());
+    let headers_json = serde_json::to_string(headers)?;
+    sqlx::query(
+        "INSERT INTO environments (id,name,headers,created_at) VALUES (?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(&headers_json)
+    .bind(epoch_secs())
+    .execute(db)
+    .await?;
+    Ok(id)
+}
+
+pub async fn update_environment(
+    db: &SqlitePool,
+    id: &str,
+    name: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<()> {
+    let headers_json = serde_json::to_string(headers)?;
+    sqlx::query("UPDATE environments SET name=?, headers=? WHERE id=?")
+        .bind(name)
+        .bind(&headers_json)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// 删除环境：事务内先清空引用该环境的 providers.environment_id，再删行。
+/// 无 FK 机制（providers 侧可自由删除），手动清引用保证不悬空。
+pub async fn delete_environment(db: &SqlitePool, id: &str) -> Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE providers SET environment_id=NULL WHERE environment_id=?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM environments WHERE id=?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1311,7 +1434,7 @@ mod tests {
         for stmt in [
             "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL,
              base_url TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, weight INTEGER NOT NULL DEFAULT 1,
-             timeout_ms INTEGER NOT NULL DEFAULT 60000, created_at INTEGER NOT NULL)",
+             timeout_ms INTEGER NOT NULL DEFAULT 60000, environment_id TEXT, created_at INTEGER NOT NULL)",
             "CREATE TABLE route_rules (id TEXT PRIMARY KEY, alias TEXT NOT NULL UNIQUE,
              strategy TEXT NOT NULL DEFAULT 'fallback', enabled INTEGER NOT NULL DEFAULT 1,
              created_at INTEGER NOT NULL)",
@@ -1518,5 +1641,69 @@ mod tests {
         assert_eq!(cands.len(), 2);
         assert_eq!(cands[0].0.id, "p-b", "least-used 首候选应是成功调用最少的 p-b");
         assert_eq!(cands[1].0.id, "p-a");
+    }
+
+    #[tokio::test]
+    async fn environment_crud_links_providers() {
+        // 环境 CRUD 全链路：创建 → 挂到 provider（usage_count 变 1）→
+        // 更新 → 删除（provider 引用自动清空，不悬空）
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        models_schema(&pool).await;
+        sqlx::query(
+            "CREATE TABLE environments (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+             headers TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO providers (id,name,protocol,base_url,enabled,weight,timeout_ms,created_at) VALUES ('p-1','P','openai','x',1,1,60000,0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut headers = BTreeMap::new();
+        headers.insert("User-Agent".to_string(), "cli/1.0".to_string());
+        headers.insert("x-stainless-lang".to_string(), "rust".to_string());
+
+        // 创建：usage_count 0
+        let env_id = create_environment(&pool, "cli 环境", &headers).await.unwrap();
+        let list = list_environments(&pool).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "cli 环境");
+        assert_eq!(list[0].headers, headers, "headers 应原样往返");
+        assert_eq!(list[0].usage_count, 0);
+
+        // get_environment：Some(id) 命中，None 短路
+        let row = get_environment(&pool, Some(&env_id)).await.unwrap();
+        assert!(row.is_some());
+        assert!(get_environment(&pool, None).await.unwrap().is_none());
+        assert!(get_environment(&pool, Some("env-不存在")).await.unwrap().is_none());
+
+        // 挂载到 provider → usage_count 1
+        update_provider(&pool, "p-1", "P", "openai", "x", 1, 0, Some(&env_id))
+            .await
+            .unwrap();
+        let list = list_environments(&pool).await.unwrap();
+        assert_eq!(list[0].usage_count, 1);
+
+        // 更新名称
+        update_environment(&pool, &env_id, "改名", &headers).await.unwrap();
+        let list = list_environments(&pool).await.unwrap();
+        assert_eq!(list[0].name, "改名");
+
+        // 删除：provider 引用自动清空
+        delete_environment(&pool, &env_id).await.unwrap();
+        assert!(list_environments(&pool).await.unwrap().is_empty());
+        let (pid, ref_env): (String, Option<String>) =
+            sqlx::query_as("SELECT id, environment_id FROM providers WHERE id='p-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(pid, "p-1");
+        assert!(ref_env.is_none(), "删除环境后 provider 引用应清空为 NULL");
     }
 }
