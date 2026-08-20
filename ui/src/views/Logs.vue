@@ -126,14 +126,14 @@ const columns: DataTableColumns<LogRow> = [
     // 定窄列：常见模型名（gpt-4o-mini / claude-sonnet-4 级别）放下即可，超长省略+悬浮看全名
     title: '模型',
     key: 'model',
-    width: 150,
+    width: 200,
     render: (row) => h('span', { class: 'muted clip', title: row.model }, row.model || '-'),
   },
   {
     // 定窄列：名称省略截断，协议 pill 不参与压缩；剩余宽度全部让给错误列
     title: '供应商',
     key: 'provider',
-    width: 180,
+    width: 230,
     render: (row) =>
       h('span', { class: 'prov' }, [
         h('span', { class: 'prov-name', title: row.provider_name }, row.provider_name || '-'),

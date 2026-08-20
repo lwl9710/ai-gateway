@@ -113,14 +113,19 @@ const enableKey = guard((id: string) => enableProviderKey(id), { success: '密�
             <div class="ph-left">
               <span class="pname">{{ p.name }}</span>
               <StatusPill :status="p.protocol" domain="protocol" />
+              <NTag
+                v-if="p.environment_name"
+                class="env-tag"
+                size="small"
+                :bordered="false"
+                type="info"
+                title="出站请求头环境"
+              >环境 · {{ p.environment_name }}</NTag>
             </div>
             <NSwitch :value="p.enabled" size="small" @update:value="(v) => setEnabled(p.id, v)" />
           </div>
 
           <div class="url mono">{{ p.base_url }}</div>
-          <div v-if="p.environment_name" class="env-line">
-            <NTag size="small" :bordered="false" type="info">环境 · {{ p.environment_name }}</NTag>
-          </div>
 
           <div class="keypool">
             <KeyPoolBar :active="p.active_keys" :cooldown="p.cooldown_keys" :disabled="p.disabled_keys" :height="9" />
@@ -276,9 +281,6 @@ const enableKey = guard((id: string) => enableProviderKey(id), { success: '密�
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.env-line {
-  margin-top: -4px;
 }
 .keypool {
   display: flex;
