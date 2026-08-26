@@ -6,6 +6,8 @@ use anyhow::Result;
 use gateway_core::*;
 use serde_json::{json, Map, Value};
 
+use crate::stream::now_hex;
+
 fn parse_stop(v: &Value) -> Vec<String> {
     match v.get("stop") {
         Some(Value::String(s)) => vec![s.clone()],
@@ -82,6 +84,7 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
                     is_error: false,
                 }],
                 reasoning: None,
+                reasoning_signature: None,
             });
             continue;
         }
@@ -100,7 +103,7 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
             } else {
                 None
             };
-            messages.push(Message { role, content, reasoning });
+            messages.push(Message { role, content, reasoning, reasoning_signature: None });
         }
     }
 
@@ -304,16 +307,7 @@ pub fn parse_response(v: &Value) -> Result<ChatResponse> {
         .and_then(|c| c.get("message"))
         .and_then(|m| m["reasoning_content"].as_str())
         .map(String::from);
-    Ok(ChatResponse { model, content, finish_reason: finish, usage, reasoning })
-}
-
-fn now_hex() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let s = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{s:x}")
+    Ok(ChatResponse { model, content, finish_reason: finish, usage, reasoning, reasoning_signature: None })
 }
 
 /// IR → OpenAI completion 响应。
@@ -399,6 +393,7 @@ mod tests {
                         input: json!({}),
                     }],
                     reasoning: None,
+                    reasoning_signature: None,
                 },
                 Message {
                     role: Role::User,
@@ -411,6 +406,7 @@ mod tests {
                         ContentBlock::Text("then ask".into()),
                     ],
                     reasoning: None,
+                    reasoning_signature: None,
                 },
             ],
             tools: vec![],

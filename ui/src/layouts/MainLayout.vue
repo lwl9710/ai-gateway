@@ -1,70 +1,21 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRouter, useRoute, RouterView } from 'vue-router'
-import { NLayoutContent, NButton, NTooltip, NIcon, NDropdown } from 'naive-ui'
+import { NLayoutContent, NTooltip, NIcon, NDropdown } from 'naive-ui'
 import {
   MoonOutline, SunnyOutline, RemoveOutline, ExpandOutline, ContractOutline, CloseOutline, ChevronDownOutline,
 } from '@vicons/ionicons5'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { isTauri, isMac } from '../api'
-import { checkGatewayHealth } from '../api'
-import { useSettingsStore } from '../stores'
+import { useGatewayHealth } from '../composables/useGatewayHealth'
 import { useTheme } from '../composables/useTheme'
 
 const router = useRouter()
 const route = useRoute()
-const settings = useSettingsStore()
+const { health, healthText, liveAddr } = useGatewayHealth()
 const { isDark, toggle: toggleTheme } = useTheme()
-const liveAddr = computed(() => {
-  const d = settings.data
-  return d ? `${d.listen_host}:${d.port}` : '127.0.0.1:8787'
-})
 
-// ===== 头部状态灯：定时探活网关 /health，反映此刻是否在跑 =====
-type HealthState = 'online' | 'checking' | 'offline' | 'preview'
-const health = ref<HealthState>(isTauri ? 'checking' : 'preview')
-const healthText = computed(() => ({
-  online: '运行中', checking: '检查中', offline: '离线', preview: '预览模式',
-}[health.value]))
-
-let timer: ReturnType<typeof setInterval> | undefined
-let probing = false
-let booted = false
-
-async function probe(forceChecking: boolean) {
-  if (probing) return
-  probing = true
-  try {
-    // 仅在「强制(首次/重连/间隔变更)」或「当前离线」时显检查中态；在线稳态 tick 静默探测不闪黄。
-    if (forceChecking || health.value === 'offline') health.value = 'checking'
-    const ok = await checkGatewayHealth()
-    health.value = ok ? 'online' : 'offline'
-  } catch {
-    health.value = 'offline'
-  } finally {
-    probing = false
-  }
-}
-function currentIntervalMs() {
-  return Math.max(1, settings.data?.health_check_interval_secs ?? 30) * 1000
-}
-function startPolling() {
-  stopPolling()
-  timer = setInterval(() => probe(false), currentIntervalMs())
-}
-function stopPolling() {
-  if (timer) { clearInterval(timer); timer = undefined }
-}
-function handleVisibility() {
-  if (document.hidden) {
-    stopPolling()
-  } else if (booted && isTauri) {
-    probe(true)
-    startPolling()
-  }
-}
-
-// ===== 顶导航：主链接 + 系统下拉（路由 meta 驱动，顺序 概览→接入→数据） =====
+// ===== 顶导航：主链接（分组间加分隔线）+ 系统下拉（路由 meta 驱动，顺序 概览→接入→数据） =====
 const SECTION_ORDER: Array<{ key: string; order: number }> = [
   { key: 'overview', order: 0 },
   { key: 'config', order: 1 },
@@ -80,7 +31,7 @@ const navLinks = computed(() =>
       sectionRank(a.meta!.section as string) - sectionRank(b.meta!.section as string) ||
       ((a.meta!.order ?? 0) as number) - ((b.meta!.order ?? 0) as number),
     )
-    .map((r) => ({ path: r.path, title: r.meta!.title as string })),
+    .map((r) => ({ path: r.path, title: r.meta!.title as string, section: r.meta!.section as string })),
 )
 const systemOptions = computed(() =>
   router
@@ -113,36 +64,17 @@ function handleClose() {
   // close() → Rust 端隐藏到托盘（后台运行）
   appWindow?.close()
 }
-onMounted(async () => {
-  await settings.load()
-  if (!isTauri) {
-    health.value = 'preview'
-    return
-  }
+onMounted(() => {
+  if (!isTauri) return
   syncMaximized()
   appWindow?.onResized(syncMaximized)
-  // 启动状态灯探活：立即探一次 → 按间隔轮询；标签页可见性联动
-  await probe(true)
-  startPolling()
-  booted = true
-  document.addEventListener('visibilitychange', handleVisibility)
-})
-// 探活间隔随设置变更即时生效（booted 守卫，避免初始 load 从 null→对象误触）
-watch(
-  () => settings.data?.health_check_interval_secs,
-  () => {
-    if (!booted || !isTauri) return
-    probe(true)
-    startPolling()
-  },
-)
-onBeforeUnmount(() => {
-  stopPolling()
-  document.removeEventListener('visibilitychange', handleVisibility)
 })
 </script>
 
 <template>
+  <!-- 极光光晕层（样式在 global.css）：fixed 铺满，内容区之下 -->
+  <div class="aurora" aria-hidden="true"><i class="g1" /><i class="g2" /><i class="g3" /></div>
+
   <div class="app-shell">
     <header class="topnav" data-tauri-drag-region>
       <div class="brand" :class="{ 'brand-mac': isMac && isTauri }">
@@ -151,13 +83,11 @@ onBeforeUnmount(() => {
       </div>
 
       <nav class="links">
-        <a
-          v-for="l in navLinks"
-          :key="l.path"
-          class="nl"
-          :class="{ on: isActive(l.path) }"
-          @click="router.push(l.path)"
-        >{{ l.title }}</a>
+        <template v-for="(l, i) in navLinks" :key="l.path">
+          <span v-if="i > 0 && navLinks[i - 1].section !== l.section" class="nav-sep" />
+          <a class="nl" :class="{ on: isActive(l.path) }" @click="router.push(l.path)">{{ l.title }}</a>
+        </template>
+        <span class="nav-sep" />
         <NDropdown :options="systemOptions" trigger="click" @select="onSelect">
           <a class="nl sys" :class="{ on: systemActive }">
             系统 <NIcon :component="ChevronDownOutline" class="chev" />
@@ -166,18 +96,16 @@ onBeforeUnmount(() => {
       </nav>
 
       <div class="right">
-        <div class="live">
+        <div class="status-capsule">
           <span class="live-dot" :class="`live-dot--${health}`" />
           <span class="live-text">{{ healthText }}</span>
           <span class="live-addr mono">{{ liveAddr }}</span>
         </div>
         <NTooltip>
           <template #trigger>
-            <NButton quaternary circle size="small" @click="toggleTheme">
-              <template #icon>
-                <NIcon :component="isDark ? SunnyOutline : MoonOutline" />
-              </template>
-            </NButton>
+            <button class="icon-btn" @click="toggleTheme">
+              <NIcon :component="isDark ? SunnyOutline : MoonOutline" :size="16" />
+            </button>
           </template>
           切换{{ isDark ? '亮色' : '暗色' }}主题
         </NTooltip>
@@ -185,25 +113,25 @@ onBeforeUnmount(() => {
           <div class="win-sep" />
           <NTooltip>
             <template #trigger>
-              <NButton quaternary circle size="small" @click="handleMinimize">
-                <template #icon><NIcon :component="RemoveOutline" /></template>
-              </NButton>
+              <button class="icon-btn" title="最小化" @click="handleMinimize">
+                <NIcon :component="RemoveOutline" :size="15" />
+              </button>
             </template>
             最小化
           </NTooltip>
           <NTooltip>
             <template #trigger>
-              <NButton quaternary circle size="small" @click="handleToggleMaximize">
-                <template #icon><NIcon :component="maximized ? ContractOutline : ExpandOutline" /></template>
-              </NButton>
+              <button class="icon-btn" :title="maximized ? '向下还原' : '最大化'" @click="handleToggleMaximize">
+                <NIcon :component="maximized ? ContractOutline : ExpandOutline" :size="14" />
+              </button>
             </template>
             {{ maximized ? '向下还原' : '最大化' }}
           </NTooltip>
           <NTooltip>
             <template #trigger>
-              <NButton quaternary circle size="small" class="win-close" @click="handleClose">
-                <template #icon><NIcon :component="CloseOutline" /></template>
-              </NButton>
+              <button class="icon-btn win-close" title="关闭（隐藏到托盘）" @click="handleClose">
+                <NIcon :component="CloseOutline" :size="14" />
+              </button>
             </template>
             关闭（隐藏到托盘）
           </NTooltip>
@@ -218,24 +146,57 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 顶导航：整条可拖拽窗口；macOS 让出左上角 traffic lights */
+/* 顶导航：玻璃表面（半透明 + blur），极光从底下透出；整条可拖拽窗口。
+   macOS 让出左上角 traffic lights。 */
 .topnav {
-  height: 46px;
+  position: relative;
+  height: 52px;
   flex: none;
   display: flex;
   align-items: center;
   gap: 18px;
   padding: 0 20px;
-  border-bottom: 1px solid var(--border-hairline);
-  background: var(--surface-elevated);
+  /* 玻璃底 + 极光同源淡彩晕染：顶栏不再是一块孤立的白色/深灰条，
+     而是主题光晕的延伸；backdrop-blur 把透出的极光揉成柔光 */
+  background:
+    linear-gradient(
+      105deg,
+      color-mix(in srgb, var(--glow-a) 80%, transparent) 0%,
+      transparent 38%,
+      transparent 62%,
+      color-mix(in srgb, var(--glow-b) 65%, transparent) 100%
+    ),
+    var(--glass-bg-strong);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  backdrop-filter: blur(22px) saturate(1.6);
+  border-bottom: 1px solid var(--glass-border);
+  /* 玻璃上缘高光 + 收紧的贴身投影（原卡片阴影在通栏下会糊出灰带） */
+  box-shadow: var(--glass-highlight), var(--shadow-nav-bar);
   -webkit-user-select: none;
   user-select: none;
   overflow: hidden;
 }
+/* 下缘折射光线：随主题色渐隐的细线，压在 hairline 边框上 */
+.topnav::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 6%,
+    color-mix(in srgb, var(--accent) 40%, transparent) 50%,
+    transparent 94%
+  );
+  opacity: 0.45;
+  pointer-events: none;
+}
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   font-weight: 700;
   font-size: 14.5px;
   color: var(--text-strong);
@@ -245,9 +206,9 @@ onBeforeUnmount(() => {
   padding-left: 86px;
 }
 .logo-img {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
 }
 .logo-text {
   letter-spacing: 0.3px;
@@ -263,11 +224,19 @@ onBeforeUnmount(() => {
 .links::-webkit-scrollbar {
   display: none;
 }
+/* 分组分隔线 */
+.nav-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-hairline);
+  margin: 0 6px;
+  flex: none;
+}
 .nl {
   font-size: 13px;
   color: var(--text-muted);
-  padding: 6px 12px;
-  border-radius: var(--radius-control);
+  padding: 6px 11px;
+  border-radius: 9px;
   cursor: pointer;
   white-space: nowrap;
   flex: none;
@@ -278,12 +247,13 @@ onBeforeUnmount(() => {
 }
 .nl:hover {
   color: var(--text-default);
-  background: var(--surface-1);
+  background: var(--hover-wash);
 }
 .nl.on {
   color: var(--accent);
   background: var(--accent-tint);
   font-weight: 600;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .chev {
   font-size: 12px;
@@ -296,19 +266,27 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex: none;
 }
-.live {
+
+/* 网关状态胶囊 */
+.status-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  box-shadow: var(--glass-highlight);
 }
 .live-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--text-faint);
+  flex: none;
 }
 .live-dot--online {
   background: var(--success);
@@ -328,6 +306,7 @@ onBeforeUnmount(() => {
 }
 .live-addr {
   color: var(--text-faint);
+  font-size: 11px;
 }
 @keyframes pulse-warning {
   0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warning) 50%, transparent); }
@@ -339,15 +318,42 @@ onBeforeUnmount(() => {
   height: 16px;
   background: var(--border-subtle);
 }
-.win-close:hover :deep(.n-icon) {
+/* 窗口/主题按钮：30×30 圆角方幽灵钮（对齐原型） */
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.icon-btn:hover {
+  background: var(--hover-wash);
+  color: var(--text-default);
+}
+.icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.win-close:hover {
+  background: var(--error-tint);
   color: var(--error);
 }
 .content {
   flex: 1;
   min-height: 0;
 }
-/* 外层描边，弥补去掉系统装饰后丢失的窗口边界 */
+/* 外层描边，弥补去掉系统装饰后丢失的窗口边界；
+   relative + z-index 抬到极光层之上 */
 .app-shell {
+  position: relative;
+  z-index: 1;
   height: 100vh;
   display: flex;
   flex-direction: column;

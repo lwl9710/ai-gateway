@@ -5,6 +5,7 @@ import type {
   Provider,
   ProviderKey,
   GatewayKey,
+  Environment,
   RouteRule,
   LogEntry,
   LogPage,
@@ -14,9 +15,10 @@ import type {
   UsageTotals,
   UsageDailyPoint,
   BreakdownRow,
+  UsageFilter,
   Settings,
-  OcAccount,
-  OcUsageResult,
+  SubscriptionAccount,
+  SubscriptionUsageResult,
 } from './types'
 
 // ===== 种子随机 =====
@@ -52,6 +54,7 @@ interface RawProvider {
   keys: RawKey[]
   timeoutMs: number
   weight: number
+  environmentId?: string
 }
 const rawProviders: RawProvider[] = [
   {
@@ -67,6 +70,7 @@ const rawProviders: RawProvider[] = [
     ],
     timeoutMs: 60000,
     weight: 5,
+    environmentId: 'env-openai-cli',
   },
   {
     id: 'p-anthropic',
@@ -80,6 +84,7 @@ const rawProviders: RawProvider[] = [
     ],
     timeoutMs: 60000,
     weight: 4,
+    environmentId: 'env-claude-cli',
   },
   {
     id: 'p-deepseek',
@@ -100,6 +105,45 @@ const rawProviders: RawProvider[] = [
     keys: [{ id: 'k7', label: '企业部署', masked: '***E7R9', status: 'disabled', usageCount: 0, createdAt: 1717000000 }],
     timeoutMs: 60000,
     weight: 3,
+  },
+]
+
+interface RawEnvironment {
+  id: string
+  name: string
+  headers: Record<string, string>
+  createdAt: number
+}
+const rawEnvironments: RawEnvironment[] = [
+  {
+    id: 'env-claude-cli',
+    name: 'Claude Code CLI',
+    headers: {
+      'User-Agent': 'claude-cli/2.1.0 (external, cli)',
+      'x-stainless-lang': 'js',
+      'x-stainless-runtime': 'node',
+      'anthropic-beta': 'claude-code-20250219',
+    },
+    createdAt: 1718300000,
+  },
+  {
+    id: 'env-openai-cli',
+    name: 'Codex CLI',
+    headers: {
+      'User-Agent': 'codex_cli_rs/0.42.0',
+      'originator': 'codex_cli_rs',
+      'OpenAI-Beta': 'responses=experimental',
+    },
+    createdAt: 1718300100,
+  },
+  {
+    id: 'env-browser',
+    name: 'Chrome 浏览器',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    },
+    createdAt: 1718300200,
   },
 ]
 
@@ -173,7 +217,8 @@ const SETTINGS: Settings = {
   health_check_interval_secs: 30,
 }
 
-// ===== 请求日志（生成 ~64 条，覆盖最近 12 小时，直接产出 LogEntry 形状）=====
+// ===== 请求日志（生成 ~300 条，覆盖最近 13 天，直接产出 LogEntry 形状；
+// 跨多天是为了让总览的日期区间筛选在预览下可见效果）=====
 const modelMeta: Record<string, { id: string; name: string; protocol: string }> = {
   'gpt-4o': { id: 'p-openai', name: 'OpenAI', protocol: 'openai' },
   'gpt-4o-mini': { id: 'p-openai', name: 'OpenAI', protocol: 'openai' },
@@ -182,6 +227,14 @@ const modelMeta: Record<string, { id: string; name: string; protocol: string }> 
   'deepseek-chat': { id: 'p-deepseek', name: 'DeepSeek', protocol: 'openai' },
 }
 const modelNames = Object.keys(modelMeta)
+// 别名 → 上游模型名（模拟路由改写，展示「模型 / 上游模型」两列的差异）
+const upstreamName: Record<string, string> = {
+  'gpt-4o': 'gpt-4o-2024-08-06',
+  'gpt-4o-mini': 'gpt-4o-mini-2024-07-18',
+  'claude-sonnet-4': 'claude-sonnet-4-20250514',
+  'claude-haiku-4': 'claude-haiku-4-20251001',
+  'deepseek-chat': 'deepseek-chat',
+}
 
 function genLogs(n: number): LogEntry[] {
   const enabledKeys = rawGatewayKeys.filter((k) => k.enabled)
@@ -208,11 +261,12 @@ function genLogs(n: number): LogEntry[] {
     const p = pricing[model]
     logs.push({
       id: 'log-' + i,
-      ts: Math.floor((Date.now() - randInt(0, 1000 * 60 * 60 * 12) - i * 1000 * 25) / 1000),
+      ts: Math.floor((Date.now() - randInt(0, 1000 * 60 * 60 * 24 * 13) - i * 1000 * 25) / 1000),
       gateway_key_id: null,
       provider_name: prov.name,
       provider_protocol: prov.protocol,
       model,
+      upstream_model: upstreamName[model] ?? model,
       protocol: pick(['openai', 'openai', 'openai', 'anthropic']),
       prompt_tokens: promptT,
       completion_tokens: compT,
@@ -223,6 +277,7 @@ function genLogs(n: number): LogEntry[] {
       status,
       success,
       stream: rand() > 0.3,
+      is_final: true,
       error: success
         ? null
         : status === 429
@@ -232,60 +287,82 @@ function genLogs(n: number): LogEntry[] {
   }
   return logs.sort((a, b) => b.ts - a.ts)
 }
-const logs = genLogs(64)
+const logs = genLogs(300)
 
-// ===== 用量趋势 =====
-function genTrend(days: number): UsageDailyPoint[] {
-  const pts: UsageDailyPoint[] = []
-  for (let i = days - 1; i >= 0; i--) {
-    const t = new Date(Date.now() - i * 86400000)
-    const day = `${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`
-    const requests = randInt(1200, 3200)
-    const tokens = requests * randInt(1400, 2600)
-    pts.push({
-      day,
-      requests,
-      tokens,
-      cost_usd: Math.round((tokens / 1_000_000) * randInt(22, 34) * 100) / 100,
-    })
-  }
-  return pts
-}
-const usageTrend = genTrend(7)
-const usageTrend30 = genTrend(30)
-
-// ===== OpenCode Go 订阅用量 =====
-const ocAccounts: OcAccount[] = [
+// ===== 订阅用量（多平台统一）=====
+const subAccounts: SubscriptionAccount[] = [
   {
-    id: 'oc-main', label: '主账号', workspace_id: 'wrk_main_2026', is_default: true,
+    id: 'oc-main', platform: 'opencode', label: '主账号', meta: { workspace_id: 'wrk_main_2026' }, is_default: true,
     created_at: 1717600000, updated_at: 1717600000,
     last_query_at: Math.floor(Date.now() / 1000) - 120, last_query_ok: true,
     last_error: null, last_data: '滚动 0% (5h) | 周 7% (2d4h) | 月 3% (29d11h)',
     last_groups: [
-      { name: 'rolling', percent: 0, reset_in_sec: 18000, reset_text: '5h', status: 'ok' },
-      { name: 'weekly', percent: 7, reset_in_sec: 189112, reset_text: '2d4h', status: 'ok' },
-      { name: 'monthly', percent: 3, reset_in_sec: 2547316, reset_text: '29d11h', status: 'ok' },
+      { name: 'rolling', label: '滚动用量', percent: 0, detail: null, reset_in_sec: 18000, reset_text: '5h', status: 'ok' },
+      { name: 'weekly', label: '每周用量', percent: 7, detail: null, reset_in_sec: 189112, reset_text: '2d4h', status: 'ok' },
+      { name: 'monthly', label: '每月用量', percent: 3, detail: null, reset_in_sec: 2547316, reset_text: '29d11h', status: 'ok' },
     ],
-    masked_cookie: 'auth_8b3f…3a91',
+    last_extra: null,
+    masked_credential: 'auth_8b3f…3a91',
   },
   {
-    id: 'oc-backup', label: '备用账号', workspace_id: 'wrk_backup', is_default: false,
+    id: 'oc-backup', platform: 'opencode', label: '备用账号', meta: { workspace_id: 'wrk_backup' }, is_default: false,
     created_at: 1717600100, updated_at: 1717600100,
     last_query_at: Math.floor(Date.now() / 1000) - 3600, last_query_ok: false,
     last_error: '登录凭证已失效，请重新获取 auth cookie；若 cookie 确认有效，请检查 workspace_id 是否正确',
-    last_data: null, last_groups: null, masked_cookie: 'auth_2c1a…77e4',
+    last_data: null, last_groups: null, last_extra: null, masked_credential: 'auth_2c1a…77e4',
   },
   {
-    id: 'oc-team', label: '团队号', workspace_id: 'wrk_team', is_default: false,
+    id: 'oc-team', platform: 'opencode', label: '团队号', meta: { workspace_id: 'wrk_team' }, is_default: false,
     created_at: 1717600200, updated_at: 1717600200,
     last_query_at: Math.floor(Date.now() / 1000) - 60, last_query_ok: true,
     last_error: null, last_data: '滚动 62% (1h30m) | 周 88% (1d) | 月 91% (21d13h)',
     last_groups: [
-      { name: 'rolling', percent: 62, reset_in_sec: 5400, reset_text: '1h30m', status: 'ok' },
-      { name: 'weekly', percent: 88, reset_in_sec: 86400, reset_text: '1d', status: 'warning' },
-      { name: 'monthly', percent: 91, reset_in_sec: 1864311, reset_text: '21d13h', status: 'warning' },
+      { name: 'rolling', label: '滚动用量', percent: 62, detail: null, reset_in_sec: 5400, reset_text: '1h30m', status: 'ok' },
+      { name: 'weekly', label: '每周用量', percent: 88, detail: null, reset_in_sec: 86400, reset_text: '1d', status: 'warning' },
+      { name: 'monthly', label: '每月用量', percent: 91, detail: null, reset_in_sec: 1864311, reset_text: '21d13h', status: 'warning' },
     ],
-    masked_cookie: 'auth_fe09…1b2c',
+    last_extra: null,
+    masked_credential: 'auth_fe09…1b2c',
+  },
+  {
+    id: 'kimi-main', platform: 'kimi', label: 'Kimi 主号', meta: {}, is_default: true,
+    created_at: 1717600300, updated_at: 1717600300,
+    last_query_at: Math.floor(Date.now() / 1000) - 45, last_query_ok: true,
+    last_error: null, last_data: '额度 已用 6 / 100，剩余 94 | 并发上限 20',
+    last_groups: [
+      { name: 'window_300m', label: '5小时额度', percent: 1, detail: null, reset_in_sec: 12600, reset_text: null, status: null },
+      { name: 'period', label: '周额度', percent: 6, detail: null, reset_in_sec: 518400, reset_text: null, status: null },
+    ],
+    last_extra: { membership_level: 'LEVEL_INTERMEDIATE', region: 'REGION_CN', parallel_limit: '20', auth_scope: 'FEATURE_CODING' },
+    masked_credential: 'sk-kimi-••••…5vKQ',
+  },
+  {
+    id: 'vol-main', platform: 'volcengine', label: '火山主号', meta: {}, is_default: true,
+    created_at: 1717600400, updated_at: 1717600400,
+    last_query_at: Math.floor(Date.now() / 1000) - 30, last_query_ok: true,
+    last_error: null, last_data: '0%（当前时段暂无调用） | 8% | 4%',
+    last_groups: [
+      // session 档无活跃窗口：ResetTimestamp=-1 → reset_in_sec=null（前端显示「当前时段暂无调用」）
+      { name: 'rolling', label: '5小时用量', percent: 0, detail: null, reset_in_sec: null, reset_text: null, status: null },
+      { name: 'weekly', label: '每周用量', percent: 8, detail: null, reset_in_sec: 113017, reset_text: null, status: null },
+      { name: 'monthly', label: '每月用量', percent: 4, detail: null, reset_in_sec: 2618616, reset_text: null, status: null },
+    ],
+    last_extra: { plan_status: 'Running' },
+    masked_credential: 'h-1na_••••…9xWd',
+  },
+  {
+    // 查询失败但保留上次成功快照的降级态（错误条 + 旧快照降透明）
+    id: 'kimi-backup', platform: 'kimi', label: 'Kimi 备用号', meta: {}, is_default: false,
+    created_at: 1717600350, updated_at: 1717600350,
+    last_query_at: Math.floor(Date.now() / 1000) - 3600 * 11, last_query_ok: false,
+    last_error: '认证已过期（401），请更新 Bearer Token',
+    last_data: '额度 已用 58 / 100，剩余 42 | 并发上限 20',
+    last_groups: [
+      { name: 'window_300m', label: '5小时额度', percent: 34, detail: null, reset_in_sec: 4200, reset_text: null, status: null },
+      { name: 'period', label: '周额度', percent: 58, detail: null, reset_in_sec: 129600, reset_text: null, status: null },
+    ],
+    last_extra: null,
+    masked_credential: 'sk-kimi-••••…8pQz',
   },
 ]
 
@@ -306,6 +383,19 @@ function providerDto(p: RawProvider): Provider {
     cooldown_until: cool.length ? Math.min(...cool) : null,
     weight: p.weight,
     timeout_ms: p.timeoutMs,
+    environment_id: p.environmentId ?? null,
+    environment_name: p.environmentId
+      ? rawEnvironments.find((f) => f.id === p.environmentId)?.name ?? null
+      : null,
+  }
+}
+function environmentDto(f: RawEnvironment): Environment {
+  return {
+    id: f.id,
+    name: f.name,
+    headers: { ...f.headers },
+    created_at: f.createdAt,
+    usage_count: rawProviders.filter((p) => p.environmentId === f.id).length,
   }
 }
 function providerKeyDto(k: RawKey): ProviderKey {
@@ -332,9 +422,9 @@ function gwKeyDto(k: RawGwKey): GatewayKey {
     cache_read_tokens: t - Math.round(t * 0.55) - Math.round(t * 0.2) - Math.round(t * 0.15),
   }
 }
-function breakdown(by: (l: LogEntry) => string | null): BreakdownRow[] {
+function breakdown(rows: LogEntry[], by: (l: LogEntry) => string | null): BreakdownRow[] {
   const m: Record<string, number> = {}
-  logs.forEach((l) => {
+  rows.forEach((l) => {
     const key = by(l)
     if (key) m[key] = (m[key] || 0) + 1
   })
@@ -349,6 +439,9 @@ export async function listProviders(): Promise<Provider[]> {
 }
 export async function listProviderKeys(providerId: string): Promise<ProviderKey[]> {
   return (rawProviders.find((p) => p.id === providerId)?.keys ?? []).map(providerKeyDto)
+}
+export async function fetchProviderModels(_providerId?: string): Promise<string[]> {
+  return ['gpt-4o', 'gpt-4o-mini', 'claude-sonnet-4-5', 'claude-haiku-4-5', 'deepseek-chat', 'kimi-k2-0905-preview']
 }
 export async function listGatewayKeys(): Promise<GatewayKey[]> {
   return rawGatewayKeys.map(gwKeyDto)
@@ -381,28 +474,57 @@ export async function listLogs(params: {
   const total = rows.length
   return { list: rows.slice((page - 1) * pageSize, page * pageSize), total, page, page_size: pageSize }
 }
-export async function usageTotals(): Promise<UsageTotals> {
-  const req = rawGatewayKeys.reduce((s, k) => s + k.usage.requests, 0)
-  const tok = rawGatewayKeys.reduce((s, k) => s + k.usage.tokens, 0)
-  const cost = rawGatewayKeys.reduce((s, k) => s + k.usage.costUsd, 0)
-  // 明细按近似真实比例派生：输入约五成、输出约一成五、缓存（写入+命中）约三成五
-  const prompt = Math.round(tok * 0.51)
-  const completion = Math.round(tok * 0.14)
-  const cacheRead = Math.round(tok * 0.3)
+// 用量筛选（与后端同口径）：模型多选取 COALESCE(upstream_model, model, '?')，ts 区间 [from, to)
+function inFilter(l: LogEntry, f: UsageFilter): boolean {
+  if (f.models?.length && !f.models.includes(l.upstream_model ?? l.model ?? '?')) return false
+  if (f.fromTs != null && l.ts < f.fromTs) return false
+  if (f.toTs != null && l.ts >= f.toTs) return false
+  return true
+}
+export async function usageTotals(f: UsageFilter = {}): Promise<UsageTotals> {
+  const rows = logs.filter((l) => inFilter(l, f))
+  const sum = (pick: (l: LogEntry) => number) => rows.reduce((s, l) => s + pick(l), 0)
+  const prompt = sum((l) => l.prompt_tokens)
+  const completion = sum((l) => l.completion_tokens)
+  const cacheCreate = sum((l) => l.cache_creation_tokens ?? 0)
+  const cacheRead = sum((l) => l.cache_read_tokens ?? 0)
   return {
-    requests: req, tokens: tok, cost_usd: cost, success_count: Math.floor(req * 0.97),
-    prompt_tokens: prompt, completion_tokens: completion,
-    cache_creation_tokens: tok - prompt - completion - cacheRead, cache_read_tokens: cacheRead,
+    requests: rows.length,
+    tokens: prompt + completion + cacheCreate + cacheRead,
+    cost_usd: round(sum((l) => l.cost_usd), 2),
+    success_count: rows.filter((l) => l.success).length,
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    cache_creation_tokens: cacheCreate,
+    cache_read_tokens: cacheRead,
   }
 }
-export async function usageDaily(days = 7): Promise<UsageDailyPoint[]> {
-  return days > 7 ? usageTrend30 : usageTrend
+export async function usageDaily(f: UsageFilter = {}): Promise<UsageDailyPoint[]> {
+  const rows = logs.filter((l) => inFilter(l, f))
+  const buckets = new Map<string, { first: number; requests: number; tokens: number; cost: number }>()
+  for (const l of rows) {
+    const t = new Date(l.ts * 1000)
+    const day = `${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`
+    const b = buckets.get(day) ?? { first: l.ts, requests: 0, tokens: 0, cost: 0 }
+    b.first = Math.min(b.first, l.ts)
+    b.requests += 1
+    b.tokens += l.prompt_tokens + l.completion_tokens + (l.cache_creation_tokens ?? 0) + (l.cache_read_tokens ?? 0)
+    b.cost += l.cost_usd
+    buckets.set(day, b)
+  }
+  // 与后端一致：按桶内最早 ts 升序（day 字符串跨年错序）
+  return [...buckets.entries()]
+    .sort((a, b) => a[1].first - b[1].first)
+    .map(([day, b]) => ({ day, requests: b.requests, tokens: b.tokens, cost_usd: round(b.cost, 2) }))
 }
-export async function usageByModel(): Promise<BreakdownRow[]> {
-  return breakdown((l) => l.model)
+export async function usageByModel(f: UsageFilter = {}): Promise<BreakdownRow[]> {
+  return breakdown(logs.filter((l) => inFilter(l, f)), (l) => l.upstream_model ?? l.model)
 }
-export async function usageByProvider(): Promise<BreakdownRow[]> {
-  return breakdown((l) => l.provider_name)
+export async function usageByProvider(f: UsageFilter = {}): Promise<BreakdownRow[]> {
+  return breakdown(logs.filter((l) => inFilter(l, f)), (l) => l.provider_name)
+}
+export async function usageModels(): Promise<string[]> {
+  return [...new Set(logs.map((l) => l.upstream_model ?? l.model ?? '?'))].sort()
 }
 export async function getSettings(): Promise<Settings> {
   return { ...SETTINGS }
@@ -431,24 +553,36 @@ export async function dataFilesInfo(): Promise<DataFilesInfo> {
 export async function exportConfig(): Promise<unknown> {
   return { version: 1, providers: [], routes: [], settings: SETTINGS, pricing: [] }
 }
-export async function listOcAccounts(): Promise<OcAccount[]> {
+export async function listSubscriptionAccounts(): Promise<SubscriptionAccount[]> {
   // 拷贝返回：store 会就地 patch 查询结果，不能污染模块数据
-  return ocAccounts.map((a) => ({ ...a }))
+  return subAccounts.map((a) => ({ ...a }))
 }
-export async function addOcAccount(): Promise<string> {
-  return 'oc-mock' + Math.random().toString(36).slice(2, 8)
+export async function addSubscriptionAccount(): Promise<string> {
+  return 'sa-mock' + Math.random().toString(36).slice(2, 8)
 }
-export async function queryOcUsage(accountId: string): Promise<OcUsageResult> {
-  // 默认账号返回用量，备用账号返回凭证失效，其余随机
+export async function querySubscriptionUsage(accountId: string): Promise<SubscriptionUsageResult> {
+  // 备用账号返回凭证失效，kimi/volcengine 账号回放快照形状，其余返回 opencode 用量
   if (accountId === 'oc-backup') {
     return {
       success: false,
       reason: '登录凭证已失效，请重新获取 auth cookie；若 cookie 确认有效，请检查 workspace_id 是否正确',
       data: '',
       groups: [],
+      extra: {},
     }
   }
-  const groups = (accountId === 'oc-team' ? ocAccounts[2].last_groups : ocAccounts[0].last_groups) ?? []
+  const acc = subAccounts.find((a) => a.id === accountId)
+  if (acc && (acc.platform === 'kimi' || acc.platform === 'volcengine')) {
+    const groups = acc.last_groups ?? []
+    return {
+      success: true,
+      reason: '',
+      data: acc.last_data ?? '',
+      groups,
+      extra: acc.last_extra ?? {},
+    }
+  }
+  const groups = (accountId === 'oc-team' ? subAccounts[2].last_groups : subAccounts[0].last_groups) ?? []
   return {
     success: true,
     reason: '',
@@ -457,6 +591,7 @@ export async function queryOcUsage(accountId: string): Promise<OcUsageResult> {
       groups[1]?.percent + '% (' + groups[1]?.reset_text + ') | 月 ' + groups[2]?.percent +
       '% (' + groups[2]?.reset_text + ')',
     groups,
+    extra: {},
   }
 }
 
@@ -481,9 +616,18 @@ export const createProvider = noop
 export const updateProvider = noop
 export const setProviderEnabled = noop
 export const deleteProvider = noop
+// 环境 mock：读走真实数据（含 usage_count），写操作在预览模式下为空实现
+export async function listEnvironments(): Promise<Environment[]> {
+  return rawEnvironments.map(environmentDto)
+}
+export async function createEnvironment(_name: string, _headers: Record<string, string>): Promise<string> {
+  return 'env-mock' + Math.random().toString(36).slice(2, 10)
+}
+export const updateEnvironment = noop
+export const deleteEnvironment = noop
 export const createRoute = noop
 export const updateRoute = noop
 export const deleteRoute = noop
-export const updateOcAccount = noop
-export const deleteOcAccount = noop
-export const setDefaultOcAccount = noop
+export const updateSubscriptionAccount = noop
+export const deleteSubscriptionAccount = noop
+export const setDefaultSubscriptionAccount = noop

@@ -19,7 +19,8 @@ const emit = defineEmits<{ 'update:show': [v: boolean]; save: [] }>()
   <NModal
     :show="show"
     preset="card"
-    :style="{ width }"
+    :style="{ width, maxWidth: 'calc(100vw - 32px)' }"
+    :content-style="{ maxHeight: 'calc(90vh - 130px)', overflowY: 'auto' }"
     :title="title"
     @update:show="(v: boolean) => emit('update:show', v)"
   >

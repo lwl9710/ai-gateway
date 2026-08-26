@@ -31,20 +31,23 @@ pub fn parse_request(v: &Value) -> Result<ChatRequest> {
             _ => Role::User,
         };
         let content = parse_content_blocks(m);
-        // Anthropic 的 thinking 块 → reasoning（回传给 DeepSeek 思考模式时作为 reasoning_content）
-        let reasoning = m.get("content").and_then(|c| c.as_array()).and_then(|arr| {
-            let mut s = String::new();
-            for b in arr {
-                if b.get("type").and_then(|t| t.as_str()) == Some("thinking") {
-                    if let Some(t) = b["thinking"].as_str() {
-                        s.push_str(t);
-                    }
+        // Anthropic 的 thinking 块 → reasoning（回传给 DeepSeek 思考模式时作为 reasoning_content）；
+        // signature 取最后一个 thinking 块（多块合并是既有的文本拼接语义，签名与块本应
+        // 一一对应，工具循环常见形态是单 thinking 块，无签名时为 None）。
+        let (mut reasoning, mut reasoning_signature) = (String::new(), None);
+        for b in m.get("content").and_then(|c| c.as_array()).into_iter().flatten() {
+            if b.get("type").and_then(|t| t.as_str()) == Some("thinking") {
+                if let Some(t) = b["thinking"].as_str() {
+                    reasoning.push_str(t);
+                }
+                if let Some(sig) = b["signature"].as_str() {
+                    reasoning_signature = Some(sig.to_string());
                 }
             }
-            if s.is_empty() { None } else { Some(s) }
-        });
+        }
+        let reasoning = if reasoning.is_empty() { None } else { Some(reasoning) };
         if !content.is_empty() || reasoning.is_some() {
-            messages.push(Message { role, content, reasoning });
+            messages.push(Message { role, content, reasoning, reasoning_signature });
         }
     }
 
@@ -170,7 +173,17 @@ pub fn build_request(ir: &ChatRequest) -> Value {
                 }
             }
             Role::Assistant => {
-                let blocks = ir_blocks_to_anthropic(&m.content);
+                let mut blocks = Vec::new();
+                // thinking 回传（工具循环）：仅当目标上游开启 thinking（请求带 thinking 配置）
+                // 且 IR 同时持有思考文本与签名时输出。无签名（如来自 DeepSeek 的
+                // reasoning_content）不回传——Anthropic 要求 thinking 块带有效 signature，
+                // 伪造或省略都会被拒；未开启 thinking 的上游收到 thinking 块同样报 400。
+                if ir.params.thinking.is_some() {
+                    if let (Some(r), Some(sig)) = (&m.reasoning, &m.reasoning_signature) {
+                        blocks.push(json!({"type":"thinking","thinking":r,"signature":sig}));
+                    }
+                }
+                blocks.extend(ir_blocks_to_anthropic(&m.content));
                 if !blocks.is_empty() {
                     messages.push(json!({"role":"assistant","content":blocks}));
                 }
@@ -208,8 +221,9 @@ pub fn build_request(ir: &ChatRequest) -> Value {
                     if let Some(raw) = &t.raw {
                         return raw.clone();
                     }
-                    // 无 raw（理论不该发生，兜底用 name 重建最小定义）
-                    return json!({"type":"web_search_20250305","name":t.name});
+                    // 无 raw（parse 时 kind 与 raw 恒同设，理论不可达）：还原为最小
+                    // function 定义——不猜测内置工具 type，伪造 web_search 会静默改行为。
+                    return json!({"name": t.name, "input_schema": {}});
                 }
                 // 普通 function：剔除 default 字段保持与旧行为一致
                 let mut o = Map::new();
@@ -233,6 +247,11 @@ pub fn build_request(ir: &ChatRequest) -> Value {
 pub fn parse_response(v: &Value) -> Result<ChatResponse> {
     let model = v["model"].as_str().unwrap_or("").to_string();
     let mut content = Vec::new();
+    // thinking 块 → reasoning + signature：客户端开启思考后上游会返回 thinking 块，
+    // 工具循环要求把二者原样回传，这里必须读出来（此前落入 `_ => {}` 被静默丢弃，
+    // 思考 token 照常计费但客户端永远收不到内容）。
+    let mut reasoning = String::new();
+    let mut reasoning_signature: Option<String> = None;
     for b in v["content"].as_array().into_iter().flatten() {
         match b.get("type").and_then(|t| t.as_str()) {
             Some("text") => {
@@ -245,6 +264,14 @@ pub fn parse_response(v: &Value) -> Result<ChatResponse> {
                 let name = b["name"].as_str().unwrap_or("").to_string();
                 let input = b.get("input").cloned().unwrap_or(Value::Object(Default::default()));
                 content.push(ContentBlock::ToolUse { id, name, input });
+            }
+            Some("thinking") => {
+                if let Some(t) = b["thinking"].as_str() {
+                    reasoning.push_str(t);
+                }
+                if let Some(s) = b["signature"].as_str() {
+                    reasoning_signature = Some(s.to_string());
+                }
             }
             _ => {}
         }
@@ -261,7 +288,14 @@ pub fn parse_response(v: &Value) -> Result<ChatResponse> {
         cache_creation_tokens: v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0),
         cache_read_tokens: v["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0),
     };
-    Ok(ChatResponse { model, content, finish_reason: finish, usage, reasoning: None })
+    Ok(ChatResponse {
+        model,
+        content,
+        finish_reason: finish,
+        usage,
+        reasoning: if reasoning.is_empty() { None } else { Some(reasoning) },
+        reasoning_signature,
+    })
 }
 
 /// IR → Anthropic message 响应。
@@ -269,7 +303,13 @@ pub fn build_response(ir: &ChatResponse) -> Value {
     let mut content: Vec<Value> = Vec::new();
     if let Some(r) = &ir.reasoning {
         if !r.is_empty() {
-            content.push(json!({"type":"thinking","thinking":r}));
+            // signature 仅在持有非空值时携带：Anthropic 对带 thinking 块的回传要求签名，
+            // 但空字符串签名同样非法，缺失时宁可不发该字段。
+            let mut block = json!({"type":"thinking","thinking":r});
+            if let Some(sig) = ir.reasoning_signature.as_deref().filter(|s| !s.is_empty()) {
+                block["signature"] = json!(sig);
+            }
+            content.push(block);
         }
     }
     for b in &ir.content {

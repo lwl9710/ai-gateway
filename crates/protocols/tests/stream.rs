@@ -220,6 +220,32 @@ fn anthropic_usage_in_message_delta_when_start_empty() {
 }
 
 #[test]
+fn anthropic_usage_delta_overrides_start_full_prompt_measurement() {
+    // Kimi 等端点：message_start 的 input_tokens 是缓存拆分前的全量 prompt 测量值，
+    // message_delta 才是最终计费口径（新鲜输入 + 缓存命中，两者不重叠）。
+    // delta 携带 input/cache 字段时必须覆盖 start，取 max 会保留两份大数、输入侧重复计费。
+    let sse = anthropic_ev("message_start", json!({
+        "type":"message_start",
+        "message":{"model":"kimi-for-coding","usage":{"input_tokens":12372,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}
+    }))
+        + &anthropic_ev("message_delta", json!({
+            "type":"message_delta","delta":{"stop_reason":"end_turn"},
+            "usage":{"input_tokens":157,"cache_creation_input_tokens":0,"cache_read_input_tokens":12352,"output_tokens":119}
+        }))
+        + &anthropic_ev("message_stop", json!({"type":"message_stop"}));
+
+    let events = decode_all(Protocol::Anthropic, &sse);
+    let usage = events.iter().find_map(|e| match e {
+        ChatEvent::Usage(u) => Some(u.clone()),
+        _ => None,
+    });
+    let usage: Usage = usage.expect("应有 ChatEvent::Usage");
+    assert_eq!(usage.prompt_tokens, 157, "delta 的拆分口径应覆盖 start 的全量测量值");
+    assert_eq!(usage.cache_read_tokens, 12352);
+    assert_eq!(usage.completion_tokens, 119);
+}
+
+#[test]
 fn anthropic_usage_start_and_delta_merged_without_double_count() {
     // 标准 Anthropic：input/cache 在 message_start，output 在 message_delta。
     // delta 不带 input/cache（None），不应覆盖 start 的值；确认修复未破坏标准路径。
@@ -292,4 +318,106 @@ fn openai_stream_null_usage_ignored_final_usage_kept() {
     assert_eq!(u.prompt_tokens, 60, "prompt 应为总量减缓存命中（100-40）");
     assert_eq!(u.completion_tokens, 7);
     assert_eq!(u.cache_read_tokens, 40);
+}
+
+#[test]
+fn anthropic_thinking_stream_decoded_and_reencoded() {
+    // 流式响应方向：thinking_delta / signature_delta 此前被 decoder 丢弃（`_ => {}`），
+    // 开启思考的流整段思考内容静默消失。应解码为 ReasoningDelta/ReasoningSignature，
+    // anthropic 出口重编码为 thinking_delta + signature_delta，openai 出口为
+    // reasoning_content（签名无对应字段，忽略）。
+    let sse = anthropic_ev("message_start", json!({"type":"message_start","message":{"model":"claude","usage":{"input_tokens":3}}}))
+        + &anthropic_ev("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}))
+        + &anthropic_ev("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"思考中"}}))
+        + &anthropic_ev("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}))
+        + &anthropic_ev("content_block_stop", json!({"type":"content_block_stop","index":0}))
+        + &anthropic_ev("content_block_start", json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}))
+        + &anthropic_ev("content_block_delta", json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hi"}}))
+        + &anthropic_ev("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}))
+        + &anthropic_ev("message_stop", json!({"type":"message_stop"}));
+
+    let events = decode_all(Protocol::Anthropic, &sse);
+    let reasoning: String = events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::ReasoningDelta(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, "思考中");
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::ReasoningSignature(s) if s == "sig-1")));
+    assert_eq!(text_of(&events), "Hi");
+
+    // 同协议重编码：思考内容 + 签名都要回到 SSE
+    let out = encode_all(Protocol::Anthropic, events);
+    assert!(out.contains("\"type\":\"thinking_delta\""));
+    assert!(out.contains("思考中"));
+    assert!(out.contains("\"type\":\"signature_delta\""));
+    assert!(out.contains("sig-1"));
+    assert!(out.contains("\"type\":\"text_delta\""));
+
+    // 跨协议编码：reasoning_content 有值、无签名概念
+    let events2 = decode_all(Protocol::Anthropic, &sse);
+    let out_oai = encode_all(Protocol::Openai, events2);
+    assert!(out_oai.contains("reasoning_content"));
+    assert!(out_oai.contains("思考中"));
+    assert!(!out_oai.contains("signature"));
+
+    // 聚合为非流式：reasoning + signature 进 ChatResponse
+    let mut col = gateway_protocols::stream::StreamCollector::new();
+    for ev in decode_all(Protocol::Anthropic, &sse) {
+        col.push(ev);
+    }
+    let cr = col.finish();
+    assert_eq!(cr.reasoning.as_deref(), Some("思考中"));
+    assert_eq!(cr.reasoning_signature.as_deref(), Some("sig-1"));
+}
+
+#[test]
+fn anthropic_encoder_closes_thinking_block_before_tool_start() {
+    // 块序回归：thinking 未显式结束就开启 tool_use 时，编码器需先补 content_block_stop
+    // 再 start(tool)。Anthropic 流的 content block 是严格顺序序列化的，交错块序
+    // （start(tool)…stop(tool)…stop(thinking)）会被按"当前活跃块"解析的客户端拒收。
+    // 来源：OpenAI 流式（ReasoningDelta 后直接 ToolUseStart，无显式块结束）转 Anthropic。
+    let events = vec![
+        ChatEvent::Start { model: "claude".into() },
+        ChatEvent::ReasoningDelta("先想".into()),
+        ChatEvent::ReasoningSignature("sig-t".into()),
+        ChatEvent::ToolUseStart { tool_index: 0, id: "t1".into(), name: "f".into() },
+        ChatEvent::ToolUseDelta { tool_index: 0, fragment: "{}".into() },
+        ChatEvent::ToolUseEnd { tool_index: 0 },
+        ChatEvent::Finish { reason: StopReason::ToolUse },
+    ];
+    let out = encode_all(Protocol::Anthropic, events);
+    // 解析出事件对序列，断言 stop(thinking) 先于 start(tool_use)
+    let seq: Vec<(String, usize)> = {
+        let mut v = Vec::new();
+        for line in out.lines() {
+            if !line.starts_with("data: ") {
+                continue;
+            }
+            let d: serde_json::Value = serde_json::from_str(line[6..].trim()).unwrap();
+            match d["type"].as_str() {
+                Some("content_block_start") => {
+                    v.push((format!("start:{}", d["content_block"]["type"].as_str().unwrap()), d["index"].as_u64().unwrap() as usize));
+                }
+                Some("content_block_stop") => {
+                    v.push(("stop".to_string(), d["index"].as_u64().unwrap() as usize));
+                }
+                _ => {}
+            }
+        }
+        v
+    };
+    let stop_think = seq
+        .iter()
+        .position(|(e, _)| e == "stop")
+        .expect("thinking 块应在 tool 开始前收到 content_block_stop");
+    let start_tool = seq
+        .iter()
+        .position(|(e, _)| e == "start:tool_use")
+        .expect("tool_use 块应正常开启");
+    assert!(stop_think < start_tool, "实际块序：{seq:?}");
+    // 结束时不应再补多余的 thinking stop（think_index 已被 take）
+    assert_eq!(seq.iter().filter(|(e, _)| e == "stop").count(), 2, "thinking 与 tool 各一次 stop：{seq:?}");
 }

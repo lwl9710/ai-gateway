@@ -13,6 +13,19 @@ export interface Provider {
   cooldown_until: number | null
   weight: number
   timeout_ms: number
+  /** 出站请求头环境引用（null = 不套用环境） */
+  environment_id: string | null
+  /** 环境名（卡片展示用；未挂载为 null） */
+  environment_name: string | null
+}
+/** 出站请求头环境：命名的自定义 HTTP 头集合，按供应商套用 */
+export interface Environment {
+  id: string
+  name: string
+  headers: Record<string, string>
+  created_at: number
+  /** 引用该环境的供应商数 */
+  usage_count: number
 }
 export interface ProviderKey {
   id: string
@@ -63,7 +76,10 @@ export interface LogEntry {
   gateway_key_id: string | null
   provider_name: string | null
   provider_protocol: string | null
+  /** 客户端请求的模型（路由别名） */
   model: string | null
+  /** 实际发给上游的模型名（按候选；前置错误未达候选时为 null） */
+  upstream_model: string | null
   protocol: string | null
   prompt_tokens: number
   completion_tokens: number
@@ -77,6 +93,8 @@ export interface LogEntry {
   success: boolean
   stream: boolean
   error: string | null
+  /** 是否为该客户端请求的最终结果行（false = 中间候选失败、已故障转移） */
+  is_final: boolean
 }
 export interface LogPage {
   list: LogEntry[]
@@ -130,6 +148,12 @@ export interface BreakdownRow {
   tokens: number
   cost_usd: number
 }
+/** 用量统计筛选：models 为上游模型口径（多选，空/null = 不限）；from_ts/to_ts 为区间 [from, to) 的 epoch 秒，null/缺省 = 不限 */
+export interface UsageFilter {
+  models?: string[] | null
+  fromTs?: number | null
+  toTs?: number | null
+}
 export interface Settings {
   listen_host: string
   port: number
@@ -142,18 +166,23 @@ export interface Settings {
   health_check_interval_secs: number
 }
 
-// ===== OpenCode Go 订阅用量 =====
-export interface OcUsageGroup {
+// ===== 订阅用量（多平台统一）=====
+export type SubscriptionPlatform = 'opencode' | 'kimi' | 'volcengine'
+export interface UsageGroup {
   name: string
+  label: string
   percent: number
+  detail: string | null
   reset_in_sec: number | null
   reset_text: string | null
   status: string | null
 }
-export interface OcAccount {
+export interface SubscriptionAccount {
   id: string
+  platform: SubscriptionPlatform
   label: string
-  workspace_id: string
+  /** 非敏感平台字段（opencode: { workspace_id }；kimi / volcengine: {}） */
+  meta: Record<string, string>
   is_default: boolean
   created_at: number
   updated_at: number
@@ -161,12 +190,14 @@ export interface OcAccount {
   last_query_ok: boolean | null
   last_error: string | null
   last_data: string | null
-  last_groups: OcUsageGroup[] | null
-  masked_cookie: string | null
+  last_groups: UsageGroup[] | null
+  last_extra: Record<string, string> | null
+  masked_credential: string | null
 }
-export interface OcUsageResult {
+export interface SubscriptionUsageResult {
   success: boolean
   reason: string
   data: string
-  groups: OcUsageGroup[]
+  groups: UsageGroup[]
+  extra: Record<string, string>
 }

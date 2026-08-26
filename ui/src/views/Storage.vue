@@ -12,7 +12,7 @@ import {
 import { useGuardedAction } from '../composables/useGuardedAction'
 import { formatBytes, formatTime } from '../utils/format'
 import PageHeader from '../components/PageHeader.vue'
-import SectionCard from '../components/SectionCard.vue'
+import GlassCard from '../components/ui/GlassCard.vue'
 
 const { guard } = useGuardedAction()
 const info = ref<DataFilesInfo | null>(null)
@@ -65,39 +65,39 @@ const doClearAll = guard(() => clearLogFiles('all'), {
 </script>
 
 <template>
-  <div class="page">
+  <div class="w-full">
     <PageHeader title="缓存管理" description="数据文件与诊断日志">
       <template #actions>
         <NTag v-if="!isTauri" size="small" :bordered="false" type="warning">独立预览模式（无真实文件）</NTag>
       </template>
     </PageHeader>
 
-    <div class="stack">
+    <div class="mt-4 flex flex-col gap-4">
       <!-- 数据文件 -->
-      <SectionCard title="数据文件">
+      <GlassCard title="数据文件">
         <template #actions>
           <NButton size="small" quaternary @click="loadInfo">
             <template #icon><NIcon :component="RefreshOutline" /></template>刷新
           </NButton>
         </template>
-        <div class="row">
-          <span class="label">数据目录</span>
-          <span class="value mono">{{ info?.data_dir || '-' }}</span>
-          <NButton size="tiny" quaternary @click="doReveal(info?.db_path)">打开</NButton>
+        <div class="flex items-center gap-3 py-[7px] text-[13px]">
+          <span class="w-16 flex-none text-muted">数据目录</span>
+          <span class="mono min-w-0 flex-1 truncate text-strong">{{ info?.data_dir || '-' }}</span>
+          <NButton size="tiny" quaternary @click="doOpen(info?.data_dir)">打开</NButton>
         </div>
-        <div class="row">
-          <span class="label">数据库</span>
-          <span class="value mono">{{ info?.db_path || '-' }}</span>
+        <div class="flex items-center gap-3 py-[7px] text-[13px]">
+          <span class="w-16 flex-none text-muted">数据库</span>
+          <span class="mono min-w-0 flex-1 truncate text-strong">{{ info?.db_path || '-' }}</span>
           <NTag size="small" :bordered="false" type="info">{{ formatBytes(info?.db_size_bytes ?? 0) }}</NTag>
         </div>
-        <div class="row">
-          <span class="label">主密钥</span>
-          <span class="value mono">{{ info?.key_path || '-' }}</span>
+        <div class="flex items-center gap-3 py-[7px] text-[13px]">
+          <span class="w-16 flex-none text-muted">主密钥</span>
+          <span class="mono min-w-0 flex-1 truncate text-strong">{{ info?.key_path || '-' }}</span>
           <NTag size="small" :bordered="false" type="warning">敏感·勿外传</NTag>
         </div>
 
-        <NSpace class="actions">
-          <NButton size="small" @click="doReveal(info?.db_path)">
+        <NSpace class="mt-4">
+          <NButton size="small" @click="doOpen(info?.data_dir)">
             <template #icon><NIcon :component="FolderOpenOutline" /></template>打开数据目录
           </NButton>
           <NButton size="small" @click="doBackup">
@@ -120,22 +120,22 @@ const doClearAll = guard(() => clearLogFiles('all'), {
             将清空所有供应商、路由、密钥与日志（保留网络设置与主密钥），此操作不可恢复，确定继续？
           </NPopconfirm>
         </NSpace>
-      </SectionCard>
+      </GlassCard>
 
       <!-- 诊断日志文件 -->
-      <SectionCard title="诊断日志文件">
+      <GlassCard title="诊断日志文件">
         <template #actions>
           <NButton size="small" quaternary @click="loadLogFiles">
             <template #icon><NIcon :component="RefreshOutline" /></template>刷新
           </NButton>
         </template>
-        <div class="row">
-          <span class="label">日志目录</span>
-          <span class="value mono">{{ logFiles?.dir || '-' }}</span>
+        <div class="flex items-center gap-3 py-[7px] text-[13px]">
+          <span class="w-16 flex-none text-muted">日志目录</span>
+          <span class="mono min-w-0 flex-1 truncate text-strong">{{ logFiles?.dir || '-' }}</span>
           <NButton size="tiny" quaternary @click="doOpen(logFiles?.dir)">打开</NButton>
         </div>
         <NDataTable
-          class="file-table"
+          class="mt-2.5"
           :columns="fileColumns"
           :data="logFiles?.files || []"
           :row-key="(row) => row.name"
@@ -144,7 +144,7 @@ const doClearAll = guard(() => clearLogFiles('all'), {
             <NEmpty description="暂无日志文件" />
           </template>
         </NDataTable>
-        <NSpace class="actions sec">
+        <NSpace class="mt-3.5">
           <NPopconfirm @positive-click="doClearExpired">
             <template #trigger>
               <NButton size="small">
@@ -162,50 +162,13 @@ const doClearAll = guard(() => clearLogFiles('all'), {
             将删除所有归档日志文件（当天文件保留），确定继续？
           </NPopconfirm>
         </NSpace>
-      </SectionCard>
+      </GlassCard>
     </div>
   </div>
 </template>
 
 <style scoped>
-.page {
-  width: 100%;
-}
-.stack {
-  margin-top: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 7px 0;
-  font-size: 13px;
-}
-.label {
-  color: var(--text-muted);
-  width: 64px;
-  flex: none;
-}
-.value {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-strong);
-}
-.actions {
-  margin-top: 16px;
-}
-.actions.sec {
-  margin-top: 14px;
-}
-.file-table {
-  margin-top: 10px;
-}
+/* 单元格内容由 NDataTable render 生成，需 :deep 穿透 scoped 边界 */
 :deep(.muted) {
   color: var(--text-muted);
 }

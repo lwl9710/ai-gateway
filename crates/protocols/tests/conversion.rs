@@ -308,9 +308,91 @@ fn openai_build_response_reassembles_prompt_total_and_details() {
             ..Default::default()
         },
         reasoning: None,
+        reasoning_signature: None,
     };
     let out = openai::build_response(&ir);
     assert_eq!(out["usage"]["prompt_tokens"], 2659 + 10560, "应还原为 openai 总量语义");
     assert_eq!(out["usage"]["total_tokens"], 2659 + 10560 + 53);
     assert_eq!(out["usage"]["prompt_tokens_details"]["cached_tokens"], 10560);
+}
+
+#[test]
+fn anthropic_response_thinking_content_and_signature_roundtrip() {
+    // 响应方向的 thinking 透传：parse_response 必须读出思考内容与签名（此前落入
+    // `_ => {}` 被静默丢弃——思考 token 照常计费但客户端收不到内容）；build_response
+    // 需把二者写回 thinking 块，thinking 工具循环依赖签名回传。
+    let resp = v(r#"{"model":"claude","content":[
+            {"type":"thinking","thinking":"先想一下","signature":"sig-abc"},
+            {"type":"text","text":"答案"}
+        ],
+        "stop_reason":"end_turn",
+        "usage":{"input_tokens":10,"output_tokens":20}}"#);
+    let ir = anthropic::parse_response(&resp).unwrap();
+    assert_eq!(ir.reasoning.as_deref(), Some("先想一下"), "thinking 块应进 reasoning");
+    assert_eq!(ir.reasoning_signature.as_deref(), Some("sig-abc"));
+    assert_eq!(ir.content.len(), 1, "非 thinking 块照常解析");
+
+    let out = anthropic::build_response(&ir);
+    let think = &out["content"][0];
+    assert_eq!(think["type"], "thinking");
+    assert_eq!(think["thinking"], "先想一下");
+    assert_eq!(think["signature"], "sig-abc", "签名应随 thinking 块回传");
+    assert_eq!(out["content"][1]["text"], "答案");
+
+    // 无签名的思考块不带空 signature 字段（空串签名对 Anthropic 同样非法）
+    let ir2 = gateway_core::ChatResponse {
+        model: "claude".into(),
+        content: vec![],
+        finish_reason: gateway_core::StopReason::Stop,
+        usage: Default::default(),
+        reasoning: Some("只有内容".into()),
+        reasoning_signature: None,
+    };
+    let out2 = anthropic::build_response(&ir2);
+    assert!(out2["content"][0].get("signature").is_none());
+}
+
+#[test]
+fn anthropic_request_thinking_signature_roundtrip() {
+    // 请求方向的 thinking+signature 回传（工具循环）：IR 重建（非 body 透传）路径也必须
+    // 保住签名，否则上游以 "thinking 块缺 signature" 拒绝。仅当目标请求带 thinking
+    // 配置时输出；无签名（如来自 DeepSeek reasoning_content）不伪造回传。
+    let req = v(r#"{"model":"claude","max_tokens":1024,
+        "thinking":{"type":"enabled","budget_tokens":2048},
+        "messages":[
+            {"role":"user","content":"hi"},
+            {"role":"assistant","content":[
+                {"type":"thinking","thinking":"先想","signature":"sig-req"},
+                {"type":"tool_use","id":"t1","name":"f","input":{}}
+            ]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"42"}]}
+        ]}"#);
+    let ir = anthropic::parse_request(&req).unwrap();
+    let assistant = ir.messages.iter().find(|m| m.role == Role::Assistant).unwrap();
+    assert_eq!(assistant.reasoning.as_deref(), Some("先想"));
+    assert_eq!(assistant.reasoning_signature.as_deref(), Some("sig-req"));
+
+    let out = anthropic::build_request(&ir);
+    let think = &out["messages"][1]["content"][0];
+    assert_eq!(think["type"], "thinking");
+    assert_eq!(think["signature"], "sig-req", "IR 重建的请求应带回 thinking 签名");
+
+    // 目标未开启 thinking：不输出 thinking 块（上游会拒收），thinking 文本静默丢弃
+    let req2 = v(r#"{"model":"claude","max_tokens":1024,
+        "messages":[
+            {"role":"user","content":"hi"},
+            {"role":"assistant","content":[
+                {"type":"thinking","thinking":"先想","signature":"sig-req"},
+                {"type":"text","text":"答案"}
+            ]}
+        ]}"#);
+    let ir2 = anthropic::parse_request(&req2).unwrap();
+    let out2 = anthropic::build_request(&ir2);
+    let types: Vec<&str> = out2["messages"][1]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, vec!["text"], "未开启 thinking 时不得回传 thinking 块");
 }

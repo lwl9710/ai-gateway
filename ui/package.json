@@ -19,8 +19,10 @@
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^22.10.0",
     "@vitejs/plugin-vue": "^5.2.0",
+    "tailwindcss": "^4.3.3",
     "typescript": "^5.7.0",
     "vite": "^6.0.0",
     "vue-tsc": "^2.1.0"

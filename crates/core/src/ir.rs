@@ -104,6 +104,10 @@ pub struct Message {
     pub content: Vec<ContentBlock>,
     /// OpenAI/DeepSeek 扩展：assistant 的 reasoning_content（思考过程），需原样回传上游。
     pub reasoning: Option<String>,
+    /// Anthropic thinking 块的 signature：工具循环回传时必须原样带上，否则上游以
+    /// "thinking 块缺 signature" 拒绝。与响应侧 ChatResponse.reasoning_signature 对称；
+    /// OpenAI 侧无对应概念恒 None（anthropic 出口仅在有签名时回传 thinking 块）。
+    pub reasoning_signature: Option<String>,
 }
 
 /// 工具来源类型：自定义 function 还是 Anthropic 服务端内置工具。
@@ -180,6 +184,9 @@ pub struct ChatResponse {
     pub usage: Usage,
     /// OpenAI/DeepSeek 扩展：assistant 的 reasoning_content，透传给客户端以便回传。
     pub reasoning: Option<String>,
+    /// Anthropic thinking 块的 signature：thinking + 工具循环要求客户端把签名随思考
+    /// 内容回传，缺失会被上游拒绝。跨协议（OpenAI）无对应字段，恒为 None。
+    pub reasoning_signature: Option<String>,
 }
 
 /// 流式事件（Phase 2B）。非流式响应可视为这些事件的聚合。
@@ -192,6 +199,8 @@ pub enum ChatEvent {
     TextDelta(String),
     /// 思考过程增量（DeepSeek reasoning_content / Anthropic thinking）
     ReasoningDelta(String),
+    /// 思考块签名（Anthropic signature_delta）。跨协议无对应，OpenAI 编码器忽略。
+    ReasoningSignature(String),
     /// 开始一个工具调用（首次出现该 tool_index 时）
     ToolUseStart { tool_index: usize, id: String, name: String },
     /// 工具调用入参增量（JSON 片段，需累积）

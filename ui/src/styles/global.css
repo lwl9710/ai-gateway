@@ -1,22 +1,73 @@
 /* =====================================================================
- * AIGateway · 方案 27「卡片矩阵」双主题令牌
- * 亮色（默认，:root）：冷白画布 #f2f5f8 / 白卡 / 天蓝 #0284c7
- * 暗色（:root[data-theme='dark']）：深蓝黑 #0c1017 / #111620 / 天青 #38bdf8
- * 由 composables/useTheme 单例驱动 data-theme 切换；naive-ui 与 ECharts
- * 调色板与此同源（见 useTheme.ts / App.vue overrides）。
- * 令牌挂全局，确保 NModal / NPopconfirm 传送到 <body> 后仍可用。
+ * AIGateway · 「玻璃拟态」双主题令牌（docs/ui-refactor-plan.md P0 落地）
+ * 亮色：冷白画布 + 极淡彩色光晕 / 暗色：深蓝黑 + 极光光晕
+ * 由 composables/useTheme 单例驱动 <html data-theme> 切换；naive-ui 与
+ * ECharts 调色板同源（见 useTheme.ts / App.vue overrides）。
+ *
+ * Tailwind v4：仅引入 theme + utilities 层，刻意跳过 preflight——
+ * 项目已有全局 reset 且 naive-ui 自带完整样式，避免双重 reset 打架。
+ * @theme inline 把运行时变量映射为工具类（bg-glass/text-muted…），
+ * 变量随 data-theme 切换，工具类零改动。
  * ===================================================================== */
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
 
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-glass: var(--glass-bg);
+  --color-glass-strong: var(--glass-bg-strong);
+  --color-line: var(--border-hairline);
+  --color-subtle: var(--border-subtle);
+  --color-track: var(--track);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-strong: var(--text-strong);
+  --color-default: var(--text-default);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-tint: var(--accent-tint);
+  --color-accent-tint-strong: var(--accent-tint-strong);
+  --color-success: var(--success);
+  --color-success-tint: var(--success-tint);
+  --color-warning: var(--warning);
+  --color-warning-tint: var(--warning-tint);
+  --color-error: var(--error);
+  --color-error-tint: var(--error-tint);
+  --color-tok-in: var(--tok-in);
+  --color-tok-out: var(--tok-out);
+  --color-tok-cache: var(--tok-cache);
+  --radius-card: 16px;
+  --radius-control: 8px;
+  --radius-pill: 999px;
+}
+
+/* ---------------------------------------------------------------------
+ * 运行时令牌：亮色（默认 :root）
+ * ------------------------------------------------------------------- */
 :root {
   color-scheme: light;
 
   /* 画布 / 表面 */
-  --canvas: #f2f5f8;
-  --surface-elevated: #ffffff; /* 卡片 */
+  --canvas: #eef2f7;
+  --surface-elevated: #ffffff; /* 实色表面（弹层/兜底用） */
   --surface-panel2: #f1f5f9; /* 内嵌块 */
   --surface-sunken: #e9eef3; /* 内陷区 */
   --surface-1: rgba(15, 28, 43, 0.04);
   --surface-2: rgba(15, 28, 43, 0.07);
+
+  /* 玻璃表面 */
+  --glass-bg: rgba(255, 255, 255, 0.62);
+  --glass-bg-strong: rgba(255, 255, 255, 0.82);
+  --glass-border: rgba(15, 28, 43, 0.08);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --glass-blur: 18px;
+
+  /* 光晕 */
+  --glow-a: rgba(2, 132, 199, 0.09);
+  --glow-b: rgba(124, 58, 237, 0.05);
+  --glow-c: rgba(22, 163, 74, 0.04);
 
   /* 边框 */
   --border-hairline: #e2e8f0;
@@ -58,28 +109,46 @@
   --tok-out: #16a34a;
   --tok-cache: #7c3aed;
 
-  /* 阴影（卡片极淡投影；暗色无投影靠边框） */
-  --shadow-card: 0 1px 2px rgba(15, 28, 43, 0.04);
-  --shadow-card-hover: 0 2px 8px rgba(15, 28, 43, 0.08);
+  /* 阴影：亮色极淡投影 */
+  --shadow-card: 0 4px 24px rgba(15, 28, 43, 0.06);
+  --shadow-card-hover: 0 6px 28px rgba(15, 28, 43, 0.10);
   --shadow-popover: 0 6px 20px rgba(15, 28, 43, 0.12);
+  /* 通栏顶栏专用：收紧的贴身投影，避免卡片大阴影糊出灰带 */
+  --shadow-nav-bar: 0 10px 26px -18px rgba(15, 28, 43, 0.35);
   --shadow-chip: none;
   --card-shadow: var(--shadow-card);
 
+  /* 非玻璃描边轨道 */
+  --track: rgba(15, 28, 43, 0.07);
+  --hover-wash: rgba(15, 28, 43, 0.05);
+
   /* 圆角 */
-  --radius-card: 12px;
+  --radius-card: 16px;
   --radius-control: 8px;
   --radius-pill: 999px;
 }
 
+/* ---------------------------------------------------------------------
+ * 运行时令牌：暗色（data-theme='dark'）
+ * ------------------------------------------------------------------- */
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --canvas: #0c1017;
-  --surface-elevated: #111620; /* 卡片 */
-  --surface-panel2: #161d27; /* 内嵌块 */
-  --surface-sunken: #0a0d12; /* 内陷区 */
+  --canvas: #0a0e14;
+  --surface-elevated: #111824;
+  --surface-panel2: #161d27;
+  --surface-sunken: #0a0d12;
   --surface-1: rgba(255, 255, 255, 0.04);
   --surface-2: rgba(255, 255, 255, 0.07);
+
+  --glass-bg: rgba(17, 24, 36, 0.55);
+  --glass-bg-strong: rgba(20, 27, 40, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --glow-a: rgba(56, 189, 248, 0.14);
+  --glow-b: rgba(139, 92, 246, 0.12);
+  --glow-c: rgba(74, 222, 128, 0.07);
 
   --border-hairline: #1d2530;
   --border-subtle: #232b36;
@@ -107,9 +176,13 @@
   --brand-openai: #34d8b0;
   --brand-anthropic: #e89578;
 
-  --shadow-card: none;
-  --shadow-card-hover: none;
+  --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.25);
+  --shadow-card-hover: 0 6px 28px rgba(0, 0, 0, 0.35);
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.55);
+  --shadow-nav-bar: 0 10px 26px -18px rgba(0, 0, 0, 0.6);
+
+  --track: rgba(255, 255, 255, 0.08);
+  --hover-wash: rgba(255, 255, 255, 0.05);
 }
 
 /* --------------------------------------------------------------------- */
@@ -118,7 +191,8 @@
   box-sizing: border-box;
 }
 
-/* 防白屏闪烁：WebView 首帧即用画布色 */
+/* 画布色只挂 html：body 保持透明，让 body 的光晕伪元素
+ * （z-index:-1）落在 html 画布之上、内容之下。 */
 html {
   background: var(--canvas);
 }
@@ -129,7 +203,9 @@ body,
   margin: 0;
   padding: 0;
   height: 100%;
-  background: var(--canvas);
+  background: transparent;
+}
+body {
   color: var(--text-default);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Microsoft YaHei', Roboto, Helvetica, Arial, sans-serif;
@@ -174,14 +250,143 @@ body,
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum';
 }
+/* KPI 大数字：各指标卡自渲染的数值节点共用（替代旧 KpiCard :deep(.v) 穿透） */
+.kpi-value {
+  font: 600 26px 'JetBrains Mono', Consolas, monospace;
+  color: var(--text-strong);
+  margin-top: 6px;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================== 光晕层 ==============================
+ * 三光斑极光：.aurora 容器由 MainLayout 渲染在应用壳之外。
+ * 仅 transform 动画；fixed + z-index:0 夹在 html 画布与应用壳之间。 */
+.aurora {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.aurora i {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  will-change: transform;
+}
+.aurora .g1 {
+  width: 720px;
+  height: 720px;
+  left: -180px;
+  top: -260px;
+  background: radial-gradient(circle at center, var(--glow-a) 0%, transparent 62%);
+  animation: aurora-drift-a 34s ease-in-out infinite alternate;
+}
+.aurora .g2 {
+  width: 640px;
+  height: 640px;
+  right: -200px;
+  top: -80px;
+  background: radial-gradient(circle at center, var(--glow-b) 0%, transparent 60%);
+  animation: aurora-drift-b 41s ease-in-out infinite alternate;
+}
+.aurora .g3 {
+  width: 560px;
+  height: 560px;
+  left: 32%;
+  bottom: -320px;
+  background: radial-gradient(circle at center, var(--glow-c) 0%, transparent 58%);
+  animation: aurora-drift-c 47s ease-in-out infinite alternate;
+}
+@keyframes aurora-drift-a {
+  to {
+    transform: translate(140px, 100px) scale(1.15);
+  }
+}
+@keyframes aurora-drift-b {
+  to {
+    transform: translate(-120px, 140px) scale(1.1);
+  }
+}
+@keyframes aurora-drift-c {
+  to {
+    transform: translate(-90px, -80px) scale(1.18);
+  }
+}
+
+/* ============================ 玻璃表面 ============================
+ * 顶层表面专用（卡片/顶栏）；弹层与嵌套元素禁用，见性能守则。
+ * .n-card 桥接：现有 SectionCard/NCard 即时获得玻璃质感。 */
+.glass,
+.n-card {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+}
+.glass-strong {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+}
+.n-card {
+  box-shadow: var(--glass-highlight), var(--shadow-card);
+}
+/* 弹层近实色（可读性优先，不做玻璃）。
+ * 注意：不能加 .n-popover —— NTooltip 是刻意的反色设计（任意主题下
+ * 黑底白字+深箭头），只强改背景会变成白底白字+黑箭头；
+ * 其余面板的文字色与主题一致，强制实色安全。 */
+.n-modal,
+.n-dropdown-menu,
+.n-popselect-menu,
+.n-base-select-menu {
+  background-color: var(--surface-elevated) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* 兜底三件套 */
+@media (prefers-reduced-transparency: reduce) {
+  .aurora i {
+    display: none;
+  }
+  :root {
+    --glass-bg: var(--surface-elevated);
+    --glass-bg-strong: var(--surface-elevated);
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  /* 无 blur 能力时全部玻璃面统一降级为实色：深色画布上「半透明但无模糊」
+     视觉上 ≈ 实色面板，玻璃感全无且与弹层不一致。
+   覆盖面必须含所有玻璃宿主：.gc(GlassCard) / .app-card / .kc(KpiCard) /
+   .topnav(顶栏)；!important 压过组件 scoped 样式的 [data-v] 特异性。 */
+  .glass,
+  .glass-strong,
+  .n-card,
+  .gc,
+  .app-card,
+  .kc,
+  .topnav {
+    background: var(--surface-elevated) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aurora i {
+    animation: none;
+  }
+}
 
 /* 通用卡片：SectionCard 之外的无标题卡片共用。
  * --compact：更小内距与间距；--fill：撑满父格；--hover：悬停边框加深。 */
 .app-card {
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-hairline);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+  border: 1px solid var(--glass-border);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--glass-highlight), var(--shadow-card);
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
@@ -204,4 +409,180 @@ body,
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* 刷新按钮加载动效：图标持续旋转（UsageGauge 的 refbtn 与 Logs 的刷新按钮共用） */
+@keyframes refspin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ==================== 摘要筛选条（订阅 / 供应商 / 路由页共用） ====================
+ * 与 docs/ui-prototype.html 的 .plat-strip 同源：可点击芯片筛选 + 右侧提示。 */
+.plat-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.plat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--glass-bg);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.plat:hover {
+  color: var(--text-default);
+}
+.plat b {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.plat.on {
+  background: var(--accent-tint);
+  border-color: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+.plat.on b {
+  color: var(--accent);
+}
+.pdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--error);
+  flex: none;
+}
+.plat-hint {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+@media (max-width: 900px) {
+  .plat-hint {
+    display: none;
+  }
+}
+
+/* ==================== 卡片共通件（订阅 / 供应商 / 路由页共用） ==================== */
+/* 卡头行：logo/名称/chips + 右侧开关与工具钮 */
+.ac-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.hd-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+}
+.mini-chip {
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3.5px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--glass-border);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex: none;
+}
+/* 协议/环境标签：沿用 StatusPill 的品牌色令牌 */
+.mini-chip.chip-openai {
+  background: var(--brand-openai-bg);
+  color: var(--brand-openai);
+  border-color: transparent;
+}
+.mini-chip.chip-anthropic {
+  background: var(--brand-anthropic-bg);
+  color: var(--brand-anthropic);
+  border-color: transparent;
+}
+.mini-chip.chip-env {
+  background: var(--accent-tint);
+  color: var(--accent);
+  border-color: transparent;
+}
+/* 卡头图标工具钮（30px 幽灵钮；danger 悬停转红；spin 为查询中旋转） */
+.ac-tools {
+  /* 无更新时间等占位内容时也保持工具钮靠右 */
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+  flex: none;
+}
+.ac-tools .tool {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-control);
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.ac-tools .tool:hover:not(:disabled) {
+  background: var(--hover-wash);
+  color: var(--text-default);
+}
+.ac-tools .tool.danger:hover:not(:disabled) {
+  background: var(--error-tint);
+  color: var(--error);
+}
+.ac-tools .tool:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.ac-tools .tool.spin svg {
+  animation: refspin 0.9s linear infinite;
+  opacity: 1;
+}
+
+/* 状态条：卡片内整宽提示（正常/警示/停用/错误），圆点 .cdot 随条色 */
+.msgbar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: var(--radius-control);
+  font-size: 12px;
+}
+.msgbar-ok {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.msgbar-warn {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.msgbar-off {
+  background: var(--surface-2);
+  color: var(--text-faint);
+}
+.msgbar-err {
+  background: var(--error-tint);
+  color: var(--error);
+}
+.cdot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
 }

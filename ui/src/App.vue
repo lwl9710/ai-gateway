@@ -49,21 +49,25 @@ function buildOverrides(dark: boolean): GlobalThemeOverrides {
       actionColor: dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,28,43,0.02)',
     },
     Layout: {
-      color: dark ? '#111620' : '#ffffff',
-      colorEmbedded: dark ? '#0c1017' : '#f2f5f8',
+      // P0 玻璃化：内容区透明，让 body 光晕层透出（画布色由 html 提供）
+      color: 'transparent',
+      colorEmbedded: 'transparent',
       borderColor: dark ? '#1d2530' : '#e2e8f0',
     },
     Card: {
-      borderRadius: '12px',
+      borderRadius: '16px',
       padding: '15px 18px',
-      color: dark ? '#111620' : '#ffffff',
-      colorEmbedded: dark ? '#161d27' : '#f1f5f9',
-      borderColor: dark ? '#1d2530' : '#e2e8f0',
+      // 玻璃表面（backdrop-blur 由 global.css 的 .n-card 规则统一加）
+      color: dark ? 'rgba(17, 24, 36, 0.55)' : 'rgba(255, 255, 255, 0.62)',
+      colorEmbedded: dark ? 'rgba(22, 29, 41, 0.55)' : 'rgba(241, 245, 249, 0.6)',
+      borderColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 28, 43, 0.10)',
     },
     DataTable: {
       borderRadius: '8px',
       borderColor: dark ? '#1d2530' : '#e2e8f0',
       thColor: 'transparent',
+      // 玻璃卡内的表格行跟随透明，否则会盖出一块实色
+      tdColor: 'transparent',
       tdColorHover: dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,28,43,0.03)',
       thTextColor: dark ? '#6b7684' : '#8593a3',
       tdTextColor: dark ? '#cdd6e0' : '#3d4a57',

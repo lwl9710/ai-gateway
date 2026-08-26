@@ -17,7 +17,7 @@ export function secsUntil(unixSec: number | null | undefined, nowSec: number = M
   return Math.max(0, Math.ceil(unixSec - nowSec))
 }
 
-// 秒数倒计时 → "XdYh" / "XhYm" / "Xm"，与后端 oc_usage::fmt_reset 同规则（负值钳 0）。
+// 秒数倒计时 → "XdYh" / "XhYm" / "Xm"，与后端 usage::opencode::fmt_reset 同规则（负值钳 0）。
 // 供订阅用量页 / 首页用量卡片复用。
 export function fmtSeconds(sec: number): string {
   if (sec < 0) sec = 0
@@ -104,4 +104,22 @@ export function formatBytes(n: number): string {
   if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB'
   if (n >= 1024) return (n / 1024).toFixed(1) + ' KB'
   return n + ' B'
+}
+
+// Unix 秒 → 本机时区 "HH:MM"，用量卡「HH:MM 更新」等轻量时间展示。
+export function hhmm(ts: number): string {
+  const d = new Date(ts * 1000)
+  const p = (x: number) => String(x).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+// 一条记录的总 token 数：输入 + 输出 + 缓存（写入+命中，字段缺省按 0）。
+// 最近请求行（总览）与日志表（Logs）的 Token 列共用同一口径。
+export function tokOf(l: {
+  prompt_tokens: number
+  completion_tokens: number
+  cache_creation_tokens?: number
+  cache_read_tokens?: number
+}): number {
+  return l.prompt_tokens + l.completion_tokens + (l.cache_creation_tokens ?? 0) + (l.cache_read_tokens ?? 0)
 }

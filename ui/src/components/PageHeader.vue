@@ -49,6 +49,10 @@ defineProps<{
   display: flex;
   align-items: center;
   gap: 8px;
+  row-gap: 8px;
   flex-shrink: 0;
+  /* 窄窗下控件组内换行而非溢出；换行后靠右对齐保持节奏 */
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 </style>

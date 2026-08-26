@@ -10,7 +10,7 @@ import { useGuardedAction } from '../composables/useGuardedAction'
 import { formatNumber, formatUsdAgg, formatTime } from '../utils/format'
 import { isTauri } from '../api'
 import PageHeader from '../components/PageHeader.vue'
-import SectionCard from '../components/SectionCard.vue'
+import GlassCard from '../components/ui/GlassCard.vue'
 import TokNum from '../components/TokNum.vue'
 
 const store = useGatewayKeysStore()
@@ -34,17 +34,6 @@ const columns: DataTableColumns<GwRow> = [
     title: '前缀',
     key: 'prefix',
     render: (row) => h('span', { class: 'mono' }, `${row.prefix}***`),
-  },
-  {
-    title: '启用',
-    key: 'enabled',
-    align: 'center',
-    render: (row) =>
-      h(NSwitch, {
-        size: 'small',
-        value: row.enabled,
-        'onUpdate:value': (v: boolean) => setEnabled(row.id, v),
-      }),
   },
   {
     title: '请求数',
@@ -80,6 +69,17 @@ const columns: DataTableColumns<GwRow> = [
     title: '创建',
     key: 'created',
     render: (row) => h('span', { class: 'muted' }, formatTime(row.created_at)),
+  },
+  {
+    title: '启用',
+    key: 'enabled',
+    align: 'center',
+    render: (row) =>
+      h(NSwitch, {
+        size: 'small',
+        value: row.enabled,
+        'onUpdate:value': (v: boolean) => setEnabled(row.id, v),
+      }),
   },
   {
     title: '',
@@ -128,14 +128,20 @@ async function doCreate() {
     creating.value = false
   }
 }
-function copy(text: string) {
-  navigator.clipboard?.writeText(text)
-  message.success('已复制')
+async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success('已复制')
+  } catch {
+    message.error('复制失败，请手动选择复制')
+  }
 }
 </script>
 
 <template>
-  <div class="page">
+  <!-- 视口高度直接给定：topnav(52) + app 边框(2) + content 内边距(20×2) = 94；
+       NScrollbar 内部高度链不可靠，不能用 height:100% -->
+  <div class="flex h-[calc(100vh-94px)] w-full flex-col">
     <PageHeader title="网关密钥" description="客户端调用网关的凭证">
       <template #actions>
         <NTag v-if="!isTauri" size="small" :bordered="false" type="warning">独立预览</NTag>
@@ -145,9 +151,9 @@ function copy(text: string) {
       </template>
     </PageHeader>
 
-    <SectionCard :fill="true" :body-flex="true">
+    <GlassCard :fill="true" :body-flex="true">
       <NDataTable
-        class="tbl"
+        class="min-h-0 flex-1"
         flex-height
         :loading="store.loading"
         :columns="columns"
@@ -159,14 +165,14 @@ function copy(text: string) {
           <NEmpty description="暂无网关密钥" />
         </template>
       </NDataTable>
-    </SectionCard>
+    </GlassCard>
 
     <NModal v-model:show="showCreate" preset="card" style="width: 480px" title="新建网关密钥">
       <div v-if="!createdKey">
         <NInput v-model:value="newName" placeholder="名称（如：个人主力）" />
-        <NAlert type="info" :bordered="false" class="alert-gap">完整密钥仅展示一次，请妥善保存。</NAlert>
+        <NAlert type="info" :bordered="false" class="mt-3">完整密钥仅展示一次，请妥善保存。</NAlert>
       </div>
-      <div v-else class="created">
+      <div v-else class="flex flex-col items-center gap-3.5 py-2">
         <NIcon :component="CheckmarkCircleOutline" size="40" :color="'var(--success)'" />
         <div class="ck mono">{{ createdKey }}</div>
         <NButton type="primary" block @click="copy(createdKey!)">
@@ -174,7 +180,7 @@ function copy(text: string) {
         </NButton>
       </div>
       <template #footer>
-        <div class="modal-foot">
+        <div class="flex justify-end gap-2">
           <template v-if="!createdKey">
             <NButton @click="showCreate = false">取消</NButton>
             <NButton type="primary" :loading="creating" @click="doCreate">生成</NButton>
@@ -187,18 +193,7 @@ function copy(text: string) {
 </template>
 
 <style scoped>
-.page {
-  width: 100%;
-  /* NScrollbar 内部高度链不可靠（.n-scrollbar-content 高度 auto），这里用视口高度
-     直接给定：header(44) + app 边框(2) + content 内边距(20×2) = 88 */
-  height: calc(100vh - 88px);
-  display: flex;
-  flex-direction: column;
-}
-.tbl {
-  flex: 1 1 0%;
-  min-height: 0;
-}
+/* 单元格内容由 NDataTable render 生成，需 :deep 穿透 scoped 边界 */
 :deep(.name) {
   font-weight: 600;
   color: var(--text-strong);
@@ -212,16 +207,7 @@ function copy(text: string) {
 :deep(.off) {
   opacity: 0.45;
 }
-.alert-gap {
-  margin-top: 12px;
-}
-.created {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-  padding: 8px 0;
-}
+/* 新建成功后的密钥展示框 */
 .ck {
   font-size: 17px;
   font-weight: 600;
@@ -232,10 +218,5 @@ function copy(text: string) {
   width: 100%;
   text-align: center;
   word-break: break-all;
-}
-.modal-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 </style>

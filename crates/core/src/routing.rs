@@ -40,27 +40,30 @@ pub fn order_targets_with_rng(
     targets
 }
 
-/// 加权随机不放回采样：每轮按剩余候选 weight 成比例抽一个，放到结果序列末尾，
-/// 最终得到的序列里**靠前的候选权重更高**（首候选权重大）。
-/// weight ≤ 0 按 1 处理；全 0 时回退 position 升序（保证总会选出）。
+/// 加权随机不放回采样：每轮按剩余候选 weight 成比例抽一个放到位置 i，
+/// 最终序列里**靠前位置的候选是被抽中概率更高的**（首候选权重大）。
+/// weight ≤ 0 按 1 处理（全 0 等价于全 1，即均匀随机顺序，仍保证总会选出）。
 fn weighted_shuffle(targets: &mut [RouteTargetRef], rng: &mut impl Rng) {
     let n = targets.len();
     // 用原地选择排序：第 i 轮从 [i..n) 中按权重抽一个索引 j，与 i 交换。
     for i in 0..n.saturating_sub(1) {
+        // weight 来自 DB 的 i64 且无范围校验：逐个 max(1) 转 u64 后，3 个接近
+        // i64::MAX 的权重普通 sum 会溢出（debug panic / release 回绕，回绕到 0 时
+        // gen_range(0..0) 也 panic）。饱和求和封顶即可：极端权重下分布略有偏置，
+        // 但不 panic、不改变正常取值的分布。
         let weights: Vec<u64> = targets[i..n]
             .iter()
             .map(|t| t.weight.max(1) as u64)
             .collect();
-        let total: u64 = weights.iter().sum();
-        if total == 0 {
-            // 全 0 已被 .max(1) 兜底，理论上不会到这；保险起见跳过随机保持原序。
-            continue;
-        }
+        let total: u64 = weights.iter().fold(0u64, |acc, w| acc.saturating_add(*w));
+        debug_assert!(total >= 1, "每个权重 >= 1，饱和和必 >= 1");
         let pick = rng.gen_range(0..total);
         let mut acc: u64 = 0;
         let mut chosen_rel = 0usize;
         for (k, w) in weights.iter().enumerate() {
-            acc += w;
+            // 与 total 同款饱和加法：total 饱和到 u64::MAX 后，pick 可能落在裸加法
+            // 会溢出的尾部区间；acc 饱和后 pick < acc 恒成立，选中逻辑不变
+            acc = acc.saturating_add(*w);
             if pick < acc {
                 chosen_rel = k;
                 break;
@@ -155,12 +158,28 @@ mod tests {
 
     #[test]
     fn weighted_zero_weights_falls_back() {
-        // 全 0 权重：保持传入原序（不掉候选），由 position 兜底语义。
+        // 全 0 权重被 .max(1) 兜成全 1：均匀随机顺序（非 position 升序），不丢候选。
         use rand::SeedableRng;
         use rand::rngs::StdRng;
         let targets = vec![t("a", "m", 0, 0), t("b", "m", 0, 1)];
         let mut rng = StdRng::seed_from_u64(7);
         let ordered = order_targets_with_rng("weighted", targets, &mut rng);
         assert_eq!(ordered.len(), 2);
+    }
+
+    #[test]
+    fn weighted_huge_weights_do_not_panic() {
+        // 权重接近 i64::MAX（DB 无范围校验）：求和须饱和不溢出，release 回绕到 0 会让
+        // gen_range(0..0) panic；同时不丢候选。
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
+        let targets = vec![
+            t("a", "m", i64::MAX, 0),
+            t("b", "m", i64::MAX - 1, 1),
+            t("c", "m", i64::MAX - 2, 2),
+        ];
+        let mut rng = StdRng::seed_from_u64(1);
+        let ordered = order_targets_with_rng("weighted", targets, &mut rng);
+        assert_eq!(ordered.len(), 3);
     }
 }
